@@ -136,9 +136,7 @@ export function App({
   supportsEmbeddedBrowser: explicitSupportsEmbeddedBrowser,
   // Fork-only props
   reconnectingRemoteWorkspaceLogsByWorkspaceKey = EMPTY_RECONNECTING_REMOTE_WORKSPACE_LOGS_BY_WORKSPACE_KEY,
-  onCreateScratchWorkspace,
   handleOpenTreemapping,
-  testMessages,
 }: AppProps) {
   // 展示 label 统一从快捷键生效表取（用户改键后 tooltip 同步更新），不再硬编码键位。
   const toggleSidebarShortcutLabel = useShortcutCommandLabel("toggleSidebar");
