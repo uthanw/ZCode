@@ -1,9 +1,16 @@
-import { createLocalServices, getAppConfigDir } from "@zcode/services/node";
+import {
+  getAppConfigDir,
+  createServerHostServices,
+  createTopicResourcePeers,
+} from "@zcode/services/node";
+import { resolveHttpServerId } from "./http.js";
 import {
   materializeBundledZCodeBuiltinProviderConfig,
   readBundledZCodeBuiltinProviderConfig,
 } from "./bundledZCodeBuiltinProviderConfig.js";
-import { createHttpServer } from "./http.js";
+import {
+  createHttpServer,
+} from "./http.js";
 import { resolveWebServerTlsMaterial } from "./tls.js";
 
 async function main(): Promise<void> {
@@ -21,12 +28,22 @@ async function main(): Promise<void> {
     keyPath: process.env["ZCODE_SERVER_TLS_KEY"]?.trim() || undefined,
     selfSigned: process.env["ZCODE_SERVER_TLS_SELF_SIGNED"]?.trim() === "1",
   });
-  const services = createLocalServices({
-    zcodeBuiltinProviderConfigFilePath,
-    providerProvisioningTargetEnabled: Boolean(authToken),
-  });
+  const topicResourcePeers = createTopicResourcePeers();
+  const serverId = resolveHttpServerId();
+  const { services, workspaceIdentityMapper, migrationFailedPathCount } =
+    await createServerHostServices({
+      topicResourceRelayChannel: (request) => topicResourcePeers.getChannel(request),
+      sourceServerId: serverId,
+      zcodeBuiltinProviderConfigFilePath,
+      providerProvisioningTargetEnabled: Boolean(authToken),
+    });
 
   createHttpServer(services, port, {
+    serverId,
+    workspaceIdentityMapper,
+    migrationFailedPathCount,
+    virtualProjects: true,
+    topicResourcePeers,
     ...(host ? { host } : {}),
     ...(staticRoot ? { staticRoot, spaFallback: true } : {}),
     ...(authToken ? { authToken, authRequired: true } : {}),

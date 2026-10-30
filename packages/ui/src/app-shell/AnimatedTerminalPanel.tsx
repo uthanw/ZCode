@@ -87,7 +87,7 @@ export function AnimatedTerminalPanel({
     };
   }, [finishTerminalPanelResize, isTerminalPanelResizing]);
 
-  return (
+return (
     <>
       {/* 分隔条常驻：终端收起后它仍留在栏底，用户按住往上拖就能把终端拉出来，
           这正是 VS Code 的收起/恢复方式。之前按 isVisible 卸载分隔条，一旦拖到收起
@@ -111,11 +111,11 @@ export function AnimatedTerminalPanel({
         // 上限从 50% 放宽到 100%：上限卡在 50% 时，用户没法把聊天区完全折叠、
         // 让终端独占主区域。真正防止「拖到最小就自动收起」的是下面的 collapsible 语义。
         maxSize="100%"
+        onResize={onResize}
         collapsedSize="0px"
         // 常驻 collapsible：拖到 minSize 以下会像 VS Code 一样吸附收起，
         // 收起后继续把分隔条往外拖就能重新拉出来（库内建的行为）。
         collapsible
-        onResize={onResize}
         className={cn(
           "transition-opacity duration-200 ease-out",
           isVisible ? "opacity-100" : "pointer-events-none opacity-0",
