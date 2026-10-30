@@ -7,6 +7,7 @@ import type { ITheme, IWindowsPty } from "@xterm/xterm";
 import type { IServiceAccessor } from "@zcode/services";
 import type { IDisposable } from "@zcode/rpc";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { useComposerClientNamespace, useTerminalOwnerId } from "@/hooks/useServices.js";
 import { logger } from "@/logger.js";
 import {
   ContextMenu,
@@ -33,6 +34,7 @@ import {
 import { normalizePowerShellReadlineRedraw } from "@/terminal/terminalDataTransform.js";
 import {
   sidePaneTerminalSessionRegistry,
+  createSidePaneTerminalConnection,
   type SidePaneTerminalSessionEntry,
 } from "@/terminal/sidePaneTerminalSessionRegistry.js";
 
@@ -91,6 +93,8 @@ export function TerminalSession({
   workspaceKey?: string;
 }) {
   const { intl } = useZCodeIntl();
+  const clientNamespace = useComposerClientNamespace();
+  const terminalOwnerId = useTerminalOwnerId();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -432,11 +436,26 @@ export function TerminalSession({
     // 与普通路径的差异全部集中在「资源生命周期」：装配逻辑（按键处理/订阅/IME 兜底）
     // 共享 terminalSessionWiring，订阅挂到 registryDisposers 随 entry 常驻。
     if (persistentKey) {
+      sidePaneTerminalSessionRegistry.releaseStaleOwner(clientNamespace, terminalOwnerId);
       terminalProfileThemeRef.current = undefined;
-      const existingEntry = sidePaneTerminalSessionRegistry.get(persistentKey);
+      const existingEntry = sidePaneTerminalSessionRegistry.get(persistentKey, {
+        workspaceKey: workspaceKey ?? cwd ?? "",
+        clientNamespace,
+      });
+      // 手机可在同一页面切设备；同路径不代表同一 Host，不能把旧 PTY id 交给新设备。
+      if (!existingEntry && sidePaneTerminalSessionRegistry.has(persistentKey)) {
+        terminalIdRef.current = undefined;
+        logger.warn("[Terminal] persistent session scope mismatch", {
+          persistentKey,
+          workspaceKey,
+          clientNamespace,
+        });
+        return;
+      }
 
       // --- 复用快路径：切回 workspace / 重挂，entry 已在 registry ---
       if (existingEntry) {
+        existingEntry.connection?.rebind(services.terminalService);
         termRef.current = existingEntry.term;
         fitAddonRef.current = existingEntry.fitAddon;
         terminalIdRef.current = existingEntry.terminalId || undefined;
@@ -517,6 +536,8 @@ export function TerminalSession({
         cwd: cwd ?? "",
         // workspaceKey 用于 workspace tab 真正关闭时按 workspace 批量回收（对称下侧 openWorkspaceKeys）。
         workspaceKey: workspaceKey ?? cwd ?? "",
+        clientNamespace,
+        terminalOwnerId,
         hostEl,
         dispose: () => {}, // 紧接着补全
       };
@@ -529,9 +550,9 @@ export function TerminalSession({
             logger.warn("[Terminal] persistent dispose disposer failed:", error);
           }
         }
-        if (entry.terminalId) {
-          void services.terminalService.dispose({ id: entry.terminalId });
-        }
+        void entry.connection?.dispose().catch((error) => {
+          logger.warn("[Terminal] persistent PTY dispose failed:", error);
+        });
         try {
           term.dispose();
         } catch (error) {
@@ -811,6 +832,8 @@ export function TerminalSession({
     };
   }, [
     clearResizeThrottleTimer,
+    clientNamespace,
+    terminalOwnerId,
     cwd,
     isWindowsDesktop,
     onShellLabelChange,

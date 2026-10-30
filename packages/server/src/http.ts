@@ -9,7 +9,8 @@ import { Readable } from "node:stream";
 import { type ReadStream } from "node:fs";
 import { basename, extname, resolve } from "node:path";
 import * as nodePath from "node:path";
-import { hostname, userInfo } from "node:os";
+import { hostname } from "node:os";
+import { resolveServerOsUser } from "@zcode/shared/node";
 import { fileURLToPath } from "node:url";
 import { Hono, type Context } from "hono";
 import { serve } from "@hono/node-server";
@@ -434,12 +435,13 @@ function createServerInfo(options: HttpServerOptions): ServerRemoteInfo {
     workspaces: resolveServerWorkspaces(options),
     compatibility: ZCODE_COMPATIBILITY_MANIFEST,
     migration: { failedPathCount: options.migrationFailedPathCount ?? 0 },
-    identity: { osUser: userInfo().username, hostname: hostname() },
+    identity: { osUser: resolveServerOsUser(), hostname: hostname() },
     capabilities: {
       desktopContinuous: true,
       websocketRpc: true,
       ...(options.virtualProjects ? { virtualProjects: true } : {}),
       processResourceTelemetry: true,
+      remoteConversationTelemetry: true,
     },
   });
 }

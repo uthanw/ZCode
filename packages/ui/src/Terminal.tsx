@@ -64,7 +64,7 @@ export function Terminal({
       },
     };
   });
-  const closePanelAfterExitWorkspaceRef = useRef<string | null>(null);
+  const closePanelAfterSessionRemovalWorkspaceRef = useRef<string | null>(null);
   const terminalSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -131,13 +131,13 @@ export function Terminal({
   }, [panelState]);
 
   useEffect(() => {
-    const exitedWorkspaceKey = closePanelAfterExitWorkspaceRef.current;
-    if (!exitedWorkspaceKey) {
+    const removedWorkspaceKey = closePanelAfterSessionRemovalWorkspaceRef.current;
+    if (!removedWorkspaceKey) {
       return;
     }
 
-    closePanelAfterExitWorkspaceRef.current = null;
-    if (exitedWorkspaceKey === workspaceKey) {
+    closePanelAfterSessionRemovalWorkspaceRef.current = null;
+    if (removedWorkspaceKey === workspaceKey) {
       onClose();
     }
   }, [onClose, panelState, workspaceKey]);
@@ -286,7 +286,7 @@ export function Terminal({
           workspaceKey: exitedWorkspaceKey,
         });
         if (result.action === "close-panel") {
-          closePanelAfterExitWorkspaceRef.current = exitedWorkspaceKey ?? null;
+          closePanelAfterSessionRemovalWorkspaceRef.current = exitedWorkspaceKey ?? null;
         }
         return result.state;
       });
@@ -348,8 +348,8 @@ export function Terminal({
     null;
   const allSessions = Object.values(panelState.sessions);
 
-  // 修复说明：关闭面板只收起 UI，不 dispose tab。真正关闭某个终端由 tab 上的关闭按钮负责，
-  // 这样 workspace/task 切换或面板收起都不会中断正在运行的命令。
+  // 关闭面板只收起 UI，不 dispose tab；tab 上的关闭按钮始终删除对应 session。
+  // PTY 仍由 TerminalSession 统一持有，并在组件卸载时释放。
   return (
     <section
       ref={terminalSectionRef}
