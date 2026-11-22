@@ -1,7 +1,7 @@
 import { accessSync, chmodSync, constants, existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, release } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Emitter, type Event } from "@zcode/rpc";
 import type { IPty } from "node-pty";
 import type { ISettingService } from "../setting/setting.js";
@@ -24,6 +24,8 @@ interface TerminalInstance {
   scrollback: string;
   /** create 时的 shell/字体/主题信息，供重连 inspect 时原样恢复终端观感。 */
   profile: TerminalCreateResult;
+  /** 启动时的工作目录；shell 内 cd 之后的目录无法追踪（docs/git/worktree.md §12 第 4 项）。 */
+  cwd: string;
 }
 
 /** 回放缓冲上限：超出后从头丢弃，防止长输出任务把内存吃满。 */
@@ -378,6 +380,8 @@ function createBufferedTerminalOutputEmitter(): {
 
 export function createTerminalService(dependencies: {
   settingService: ISettingService;
+  /** cwd 位于删除中的受管 worktree 时返回 true（docs/git/worktree.md §8.3）。 */
+  isCwdBlocked?: (cwd: string) => boolean;
 }): ITerminalService {
   const terminals = new Map<string, TerminalInstance>();
   let nextId = 0;
@@ -406,21 +410,15 @@ export function createTerminalService(dependencies: {
   }
 
   const service: ITerminalService & { disposeAll(): void } = {
-    async create(params: {
-      cols: number;
-      rows: number;
-      cwd?: string;
-    }): Promise<TerminalCreateResult> {
+    async create(params: { cols: number; rows: number; cwd?: string }): Promise<TerminalCreateResult> {
       const id = String(nextId++);
       const shell = resolveTerminalShell();
       const cwd = resolveTerminalCwd(params.cwd);
       const env = resolveTerminalEnv();
-      const terminalProfileSettings = await dependencies.settingService
-        .get()
-        .catch(() => ({
-          terminalFontFamily: undefined,
-          terminalInheritSystemProfile: true,
-        }));
+      const terminalProfileSettings = await dependencies.settingService.get().catch(() => ({
+        terminalFontFamily: undefined,
+        terminalInheritSystemProfile: true,
+      }));
       const fontProfile = resolveTerminalFontProfile({
         settings: terminalProfileSettings,
         env: process.env,
@@ -447,6 +445,8 @@ export function createTerminalService(dependencies: {
         profile,
       };
 
+      // 检查、启动与登记在同一段同步代码中：删除方取得租约后列出的终端一定包含已启动的终端。
+      if (dependencies.isCwdBlocked?.(cwd)) throw new Error("worktree.removing");
       let p: IPty;
       try {
         p = spawnTerminalProcess({
@@ -458,7 +458,9 @@ export function createTerminalService(dependencies: {
           env,
         });
       } catch (error) {
-        throw new Error(`Failed to start terminal with shell '${shell}' in '${cwd}': ${getErrorMessage(error)}`);
+        throw new Error(
+          `Failed to start terminal with shell '${shell}' in '${cwd}': ${getErrorMessage(error)}`,
+        );
       }
 
       instance.pty = p;
@@ -476,7 +478,7 @@ export function createTerminalService(dependencies: {
         terminals.delete(id);
       });
 
-      terminals.set(id, instance);
+      terminals.set(id, { ...instance, cwd });
       return profile;
     },
 
@@ -504,6 +506,16 @@ export function createTerminalService(dependencies: {
 
     async dispose(params: { id: string }): Promise<void> {
       cleanupTerminal(params.id);
+    },
+
+    async listTerminalIdsUnderPath(params: { path: string }): Promise<string[]> {
+      const root = resolve(params.path);
+      return [...terminals.entries()]
+        .filter(([, terminal]) => {
+          const rel = relative(root, resolve(terminal.cwd));
+          return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
+        })
+        .map(([id]) => id);
     },
 
     onDynamicData(id: string): Event<string> {
