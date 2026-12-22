@@ -73,7 +73,7 @@ describe("process provider registry runtime", () => {
       return new Response(JSON.stringify(builtin));
     });
     const credentialStore = createSharedZCodeCredentialStore({
-      env: { ZCODE_DATA_BASE_DIR: root },
+      env: { ZCODE_DATA_BASE_DIR: root, ZCODE_CREDENTIAL_SECRET: "process-registry-test" },
     });
     await credentialStore.save("zcodejwttoken", "fixture-cli-config");
     const env = {

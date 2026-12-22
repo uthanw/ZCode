@@ -443,6 +443,7 @@ export function createTerminalService(dependencies: {
         exitEmitter,
         scrollback: "",
         profile,
+        cwd,
       };
 
       // 检查、启动与登记在同一段同步代码中：删除方取得租约后列出的终端一定包含已启动的终端。

@@ -80,6 +80,56 @@ describe("rewind contracts", () => {
     ).toThrow();
   });
 
+  it("校验 checkpoint 收尾证明标记并兼容旧记录", () => {
+    const base = {
+      checkpointId: "cp",
+      messageId: "u",
+      scope: "workspace",
+      snapshotRef: "artifact://cp",
+    };
+    expect(checkpointCreatedPayloadSchema.parse(base)).not.toHaveProperty(
+      "requiresFileChangeSettlement",
+    );
+    expect(
+      checkpointCreatedPayloadSchema.parse({ ...base, requiresFileChangeSettlement: true }),
+    ).toHaveProperty("requiresFileChangeSettlement", true);
+    expect(() =>
+      checkpointCreatedPayloadSchema.parse({ ...base, requiresFileChangeSettlement: "yes" }),
+    ).toThrow();
+  });
+
+  it("校验已提交回退的消息清单，兼容旧事件缺席", () => {
+    const base = { rewindId: "rewind", scope: "conversation", strategy: "active_chain" };
+    expect(
+      parseRewindTriggeredPayload({ ...base, removedMessageIds: ["new-user", "new-message"] }),
+    ).toMatchObject({ removedMessageIds: ["new-user", "new-message"] });
+    expect(parseRewindTriggeredPayload(base)).not.toHaveProperty("removedMessageIds");
+    expect(() => parseRewindTriggeredPayload({ ...base, removedMessageIds: [""] })).toThrow();
+  });
+
+  it.each([null, "", undefined])(
+    "distinguishes deleted, empty and legacy after state: %s",
+    (afterContent) => {
+      const artifact = parseWorkspaceCheckpointArtifact({
+        version: 1,
+        kind: "workspace_file_before_change",
+        createdAt: "2026-11-19T00:00:00.000Z",
+        toolCallId: "delete",
+        toolName: "ApplyPatch",
+        files: [
+          {
+            path: "/work/empty.txt",
+            existedBefore: true,
+            beforeContent: "",
+            ...(afterContent !== undefined ? { afterContent } : {}),
+            structuredPatch: [],
+          },
+        ],
+      });
+      expect(artifact.files[0]?.afterContent).toBe(afterContent);
+    },
+  );
+
   it("validates workspace checkpoint artifact payloads", () => {
     expect(
       parseWorkspaceCheckpointArtifact({
@@ -192,8 +242,13 @@ describe("rewind contracts", () => {
   });
 
   it("selects only the latest append-only branch across consecutive branch cuts", () => {
-    const messages = ["old-user", "old-assistant", "edited-user", "edited-assistant", "final-user"]
-      .map((id) => ({ info: { id: id as MessageId } }));
+    const messages = [
+      "old-user",
+      "old-assistant",
+      "edited-user",
+      "edited-assistant",
+      "final-user",
+    ].map((id) => ({ info: { id: id as MessageId } }));
 
     expect(
       selectActiveConversationBranch(messages, {

@@ -40,6 +40,8 @@ export interface ConversationShareMockRouteError {
   status: number;
   code?: ConversationShareApiErrorCode;
   msg?: string;
+  /** 服务端拒绝明细（rule / artifact_id / actual / limit 等）。 */
+  data?: Record<string, unknown>;
 }
 
 export interface ConversationShareMockApiClientOptions {
@@ -67,6 +69,8 @@ interface StoredPreparation {
 /** E2E 预置分享的 owner：匹配任意已登录 token，测试进程不需要知道桌面端 JWT。 */
 const ANY_OWNER_TOKEN = "*";
 const MANAGE_DEFAULT_LIMIT = 20;
+/** 对应服务端 preview_url_ttl 的设计默认值（10 分钟）。 */
+const MOCK_ARTIFACT_URL_TTL_MS = 10 * 60 * 1000;
 
 interface StoredShare {
   shareId: string;
@@ -83,6 +87,25 @@ interface StoredShare {
 }
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
+
+/** 仅 E2E 预置分享使用的占位附件 descriptor；不对应真实上传。 */
+function seededArtifact(sequence: number, index: number): ConversationShareArtifactDescriptor {
+  const artifactId = `seeded-${sequence}-${index}`;
+  return {
+    artifact_id: artifactId,
+    logical_artifact_key: artifactId,
+    producer_product_turn_id: `seeded-turn-${sequence}`,
+    artifact_version: 1,
+    state: "current",
+    ref: `zcode-artifact://share/${artifactId}`,
+    artifact_type: "markdown",
+    display_name: `${artifactId}.md`,
+    extension: "md",
+    mime_type: "text/markdown",
+    size_bytes: 1,
+    sha256: "0".repeat(64),
+  };
+}
 
 function success(data: unknown, headers?: ResponseInit["headers"]): Response {
   return new Response(JSON.stringify({ code: 0, msg: "", data }), {
@@ -102,6 +125,7 @@ function failure(error: ConversationShareMockRouteError): Response {
     JSON.stringify({
       code: error.code ?? 3001,
       msg: error.msg ?? "mock request failed",
+      ...(error.data === undefined ? {} : { data: error.data }),
     }),
     { status: error.status, headers: JSON_HEADERS },
   );
@@ -133,6 +157,15 @@ export class ConversationShareMockApiClient implements ApiClient {
   private readonly confirmSafetyCheckPendingAttempts: number;
   /** 仅 E2E：下一次管理路由请求返回的一次性失败，消费后清空。 */
   private nextManageFailure: ConversationShareMockRouteError | undefined;
+  /** 仅 E2E：下一次产物上传返回的一次性拒绝；data 未带 artifact_id 时补成本次上传的产物。 */
+  private nextUploadFailure: ConversationShareMockRouteError | undefined;
+  /** 仅 E2E：覆盖 capabilities 的数值上限；POST 空对象即恢复默认。 */
+  private capabilityOverrides: Partial<
+    Record<
+      "max_rows" | "max_artifact_count" | "max_artifact_bytes" | "max_total_artifact_bytes",
+      number
+    >
+  > = {};
   private readonly preparations = new Map<string, StoredPreparation>();
   private readonly preparationByRequest = new Map<string, StoredPreparation>();
   private readonly shares = new Map<string, StoredShare>();
@@ -198,6 +231,14 @@ export class ConversationShareMockApiClient implements ApiClient {
     }
     if (path === "/shares/__e2e/fail-next-manage" && init?.method === "POST") {
       this.nextManageFailure = parseJsonBody(init) as ConversationShareMockRouteError;
+      return success(null);
+    }
+    if (path === "/shares/__e2e/fail-next-upload" && init?.method === "POST") {
+      this.nextUploadFailure = parseJsonBody(init) as ConversationShareMockRouteError;
+      return success(null);
+    }
+    if (path === "/shares/__e2e/capabilities" && init?.method === "POST") {
+      this.capabilityOverrides = parseJsonBody(init) as typeof this.capabilityOverrides;
       return success(null);
     }
     if (path === "/shares/mine" && (init?.method ?? "GET") === "GET") {
@@ -283,6 +324,7 @@ export class ConversationShareMockApiClient implements ApiClient {
         },
         { type: "md", extensions: ["md"], mime_types: ["text/markdown"] },
       ],
+      ...this.capabilityOverrides,
     });
   }
 
@@ -366,6 +408,16 @@ export class ConversationShareMockApiClient implements ApiClient {
     }
     const parsed = conversationShareArtifactDescriptorSchema.safeParse(descriptorJson);
     if (!parsed.success) return failure({ status: 422, code: 3205, msg: "invalid artifact" });
+    if (this.nextUploadFailure) {
+      const injected = this.nextUploadFailure;
+      this.nextUploadFailure = undefined;
+      return failure({
+        ...injected,
+        ...(injected.data
+          ? { data: { artifact_id: parsed.data.artifact_id, ...injected.data } }
+          : {}),
+      });
+    }
     // 同一 preparation 内的公开 artifact ID 必须唯一，禁止 Map#set 静默覆盖首次上传。
     if (preparation.uploads.has(parsed.data.artifact_id)) {
       return failure({ status: 409, code: 3210, msg: "share upload incomplete" });
@@ -585,6 +637,14 @@ export class ConversationShareMockApiClient implements ApiClient {
       created_at: share.createdAt,
       expires_at: share.expiresAt,
       ...(share.sourceSessionId ? { source_session_id: share.sourceSessionId } : {}),
+      // 与服务端一致：没有附件为 0，否则为 min(签名时长, 分享剩余有效期)，向上取整到秒；用可注入时钟。
+      artifact_url_max_ttl_seconds:
+        share.artifacts.length === 0
+          ? 0
+          : Math.max(
+              0,
+              Math.ceil(Math.min(MOCK_ARTIFACT_URL_TTL_MS, share.expiresAt - this.now()) / 1000),
+            ),
     };
   }
 
@@ -648,6 +708,8 @@ export class ConversationShareMockApiClient implements ApiClient {
         title: string;
         accessMode?: ConversationShareAccessMode;
         sourceSessionId?: string;
+        /** 预置的附件数；默认 0。管理接口据此决定附件地址最长剩余时长是否为 0。 */
+        artifactCount?: number;
       }>;
     };
     const created = body.items.map((item) => {
@@ -663,7 +725,9 @@ export class ConversationShareMockApiClient implements ApiClient {
         expiresAt: this.now() + this.ttlMs,
         title: item.title,
         accessMode: item.accessMode ?? "public_readonly",
-        artifacts: [],
+        artifacts: Array.from({ length: item.artifactCount ?? 0 }, (_, index) =>
+          seededArtifact(this.sequence, index),
+        ),
         request: {} as ConversationShareConfirmRequest,
       };
       this.shares.set(shareCode, share);

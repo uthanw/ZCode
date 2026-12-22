@@ -2,6 +2,18 @@
 
 ## 交互
 
+2026-11-13 验收：Popover、Provider 悬停展开和胶囊搜索框的浏览器场景 8/8 通过（macOS Electron / 390px 手机模拟、深浅主题、中英文）。桌面 Composer 集成回归 16/16 通过，产物为 `packages/desktop/.e2e-artifacts/desktop-e2e-20261113-072002-565/`。真实开发窗口验证了搜索、清除、hover 保留焦点、键盘选模和思考档位操作。全量类型检查、E2E 类型检查、Lint、架构和变更文件格式检查通过；未做 Windows/Linux 原生界面或手机真机验收。
+
+合并面板由 `Popover` 承载，使用 dialog 语义；标题、搜索框和思考滑杆均为普通控件，不再是 Dropdown 菜单项。模型列表使用 listbox/option 语义，焦点移动限定在列表内：上下键与 Home/End 移动，Enter/空格确认，Tab 进入或离开列表。搜索框默认背景和边框透明，hover 和聚焦均使用 `border-border` 显示边框，聚焦背景保持透明。搜索框使用胶囊圆角，保留现有高度、搜索图标和三级颜色圆形清除按钮。搜索框右边缘与模型行 hover 背景右边缘对齐，复用面板的 4px 内边距；清除图标在输入框内保留约 6–8px 右间距。搜索框方向下键进入第一个可用结果；输入、清除及鼠标 hover 不移动焦点。打开面板默认聚焦面板容器，不自动拉起手机键盘。Escape 与一次外部点击关闭，现有 Composer picker 互斥及关闭焦点恢复保留。
+
+Provider 标题行的 hover 与展开态、Provider 选项和模型行统一使用 `bg-menu-hover`，不叠加透明度。桌面 Provider 支持悬停展开独立 Popover，悬停打开/关闭不改变搜索焦点；鼠标可跨越面板间隙进入子面板，离开标题、子面板和连接区域后关闭。点击或 ArrowRight 打开后可使用键盘操作；窄屏沿用点击进入和返回。Provider 列表同样使用 listbox/option，切换仍走已有 owner。删除模型行、搜索标题和滑杆中为 Dropdown 抢焦点添加的 pointermove/pointerleave、stopPropagation 和转发焦点补丁；保留 pending 禁用门禁、输入法组合保护及原生滑杆业务约束。
+
+```text
+Popover 开关 → 现有 Composer picker owner
+搜索词 → 本地筛选 → 列表焦点导航 → 点击/Enter/空格 → 原有选模回调
+滑杆原生输入 → 原有档位回调；鼠标 hover 只改变 CSS 背景
+```
+
 普通输入框的模型与 Think 使用一个入口。入口不显示 Provider 前缀：
 
 ```text
@@ -10,7 +22,26 @@
 
 菜单显示 Models（中文「模型」）分区标题，使用 text-ui-sm 和次要文字色；模型名称保持基础字号，能力标签保持原样。
 
-High 使用次要文字色。绿条始终是同一按钮内的展示，不单独响应点击；按模型声明的档位显示强度，关闭或无效选择为空槽。
+标题右侧提供「搜索模型」输入框。仅在当前 Provider 内按模型显示名称进行不区分大小写的子串匹配，忽略首尾空格；空搜索展示全部模型，未命中显示本地化空态。筛选保留目录顺序、锁定状态、能力标签和选中态，不改变已选模型或思考档位。关闭菜单或切换 Provider 清空搜索，手机打开菜单时不自动聚焦输入框。
+
+搜索行使用轻量菜单样式：左侧标题为常规字重的小号次要文字，右侧带搜索图标；输入区高 24px，桌面使用小号文字，手机保留安全输入字号。默认背景和边框透明，聚焦时仅显示弱边框；整行不显示菜单项选中底色。输入非空时显示三级灰色实心圆内镂空 × 的清除按钮，悬停略加深；禁用浏览器原生搜索清除样式。点击清除后保持输入焦点和菜单展开，恢复完整列表，不改变模型选择。
+
+2026-11-13 样式验收：通过 CDP 检查实际运行的桌面菜单，输入模型名关键词后检查聚焦、清除圆钮及悬停态，点击清除后完整列表恢复且输入仍聚焦；默认背景／边框透明、聚焦为主题弱边框；既有浏览器场景在 Electron／390px 手机模拟、深浅主题及中英文下 8/8 通过。未做手机真机和 Windows/Linux 原生视觉验收。
+
+搜索词仅由当前菜单实例持有，结果从当前目录派生，不持久化、不请求远端。模型行的鼠标悬停背景独立于键盘焦点：搜索框聚焦时仍显示悬停背景，移开后恢复，且不打断输入、不改变当前模型；鼠标点击与方向键选模沿用原路径，不新增悬停状态副本。输入文字、空格和光标键不触发菜单 typeahead；方向下键进入可用结果，Escape 关闭菜单，中文输入法确认不触发选模。选中结果仍使用已有选模回调。
+
+```text
+搜索输入 → ComposerModelMenu 本地搜索词 → 当前 Provider 目录过滤 → 现有模型行
+点击结果 → 现有 onSelectModel / renderItems 回调 → Composer 选择 owner
+```
+
+验收：桌面和 390px 手机布局、深浅主题、中英文；验证大小写与空格、空态、清空、锁定项、键盘选择、关闭重开及 Provider 切换后的搜索重置。浏览器场景在 `composer-menu-dismiss.test.mjs`，桌面集成断言在 `conversation-session-v4-composer-toolbar.test.ts`；浏览器夹具不代表真实远端传输验收。
+
+2026-11-11：上述浏览器场景在 macOS Electron 与手机模拟布局中 8/8 通过，产物位于 `packages/desktop/.e2e-artifacts/composer-menu-dismiss/`。搜索重排不改变输入焦点；Tab 从 Provider 按钮进入搜索框，方向下键进入结果。
+
+桌面 Composer 集成回归 16/16 通过（`packages/desktop/.e2e-artifacts/desktop-e2e-20261111-093827-824/`），包含搜索空态、空白查询恢复列表及既有选模、档位、picker 互斥和远控配置门禁。全量 typecheck、E2E typecheck、lint、架构及变更文件格式检查通过；未做 Windows/Linux 原生界面和手机真机输入法验收。
+
+High 使用次要文字色。绿条始终是同一按钮内的展示，不单独响应点击；按模型声明的档位显示强度，关闭或无效选择为空槽。档位为空时按钮显示蓝色 i 图标，见[空档位提示与新建任务补档](#空档位提示与新建任务补档2026-11-23)。
 
 模型菜单相对入口居中对齐（`align="center"`），保留视口边缘避让。
 
@@ -18,11 +49,11 @@ High 使用次要文字色。绿条始终是同一按钮内的展示，不单独
 
 未选模型时，入口无论展开或关闭均显示次要文字色的「选择模型」，不显示思考档位占位横线或绿条。未选模型时无障碍名称只显示选择模型文案，不拼接 `· —`；选中模型后按钮和无障碍名称显示模型与有效档位。普通 Tooltip 始终显示操作文案「选择模型」（Select model）及快捷键，不重复模型和档位；菜单展开时隐藏 Tooltip，引导提示保持原有专用文案。
 
-Think 滑杆采用胶囊轨道、离散档位圆点和白色圆形滑块。低于最高档时，已选轨道保持 success 纯绿色；只有有效选择达到最高档时才显示从右至左的蓝到绿渐变（右蓝、左绿），蓝色使用滑杆专属变量 --composer-thought-max-accent（blue-500），两套主题均保持高饱和度，绿色使用 success 主题色；渐变使用 OKLCH shorter hue 插值，从左至右经过绿、青、蓝，保持过渡色度，不包含紫色。离开最高档以 200ms 淡出渐变恢复纯绿色，工具栏竖条继续使用 success 绿色，未选轨道及圆点使用主题中性颜色；关闭或无效档位不填充。轨道描边仅显示在未选中的灰色区域：描边置于底层，渐变填充覆盖选中区域的描边，不缩进到描边内部。轨道 24px 高，滑块 28px，操作区域 32px 高；每个档位对应一个圆点，位置与原生 range 的离散索引一致。保留原生 range 的键盘、指针与触屏行为及现有焦点保护，仅自定义视觉。
+Think 滑杆采用胶囊轨道、离散档位圆点和白色圆形滑块。低于最高档时，已选轨道保持 success 纯绿色；只有有效选择达到最高档时才显示从右至左的蓝到绿渐变（右蓝、左绿），蓝色使用滑杆专属变量 --composer-thought-max-accent（blue-500），两套主题均保持高饱和度，绿色使用 success 主题色；渐变使用 OKLCH shorter hue 插值，从左至右经过绿、青、蓝，保持过渡色度，不包含紫色。离开最高档以 200ms 淡出渐变恢复纯绿色，工具栏竖条继续使用 success 绿色，未选轨道及圆点使用主题中性颜色；关闭或无效档位不填充。轨道描边仅显示在未选中的灰色区域：描边置于底层，渐变填充覆盖选中区域的描边，不缩进到描边内部。轨道 24px 高，滑块 28px，操作区域 32px 高；每个档位对应一个圆点，位置与原生 range 的离散索引一致。档位为空或浏览其他分组时不显示滑块。保留原生 range 的键盘、指针与触屏行为及现有焦点保护，仅自定义视觉。
 
 点击或键盘调档时，滑块位置和渐变填充同步使用 120ms ease-out 过渡。拖拽逐档移动时也保持同样的短过渡，让滑块与渐变填充同步平滑移动。切换模型、Provider 或档位目录时仅重置视觉层，不跨模型补间，也不重建原生 input 或移动焦点。系统 prefers-reduced-motion 时取消过渡。
 
-弹层结构：供应商图标、名称、接入标签（箭头靠右）→ 分割线 → Models 标题与模型列表 → 分割线 → Effort 标题（text-ui-sm）与当前档位（基础字号，同排靠左，下间距 mb-1）→ 离散滑杆。不显示最低／最高档位标签，也不保留该行空间；桌面与手机 Web 共用此布局，滑杆的键盘、指针、触屏操作及无障碍档位文字保持不变。管理模型入口与已有 provider family 连接方式仍然可达。主菜单与供应商子菜单的分割线统一使用 border/50。
+弹层结构：供应商图标、名称、接入标签（箭头靠右）→ 分割线 → Models 标题与模型列表 → 分割线 → Effort 标题（text-ui-sm）与当前档位（基础字号，同排靠左，下间距 mb-1；档位为空时为蓝色占位文案）→ 离散滑杆。不显示最低／最高档位标签，也不保留该行空间；桌面与手机 Web 共用此布局，滑杆的键盘、指针、触屏操作及无障碍档位文字保持不变。管理模型入口与已有 provider family 连接方式仍然可达。主菜单与供应商子菜单的分割线统一使用 border/50。
 
 Provider 行左侧依次为当前供应商图标、名称、接入方式标识，子菜单箭头靠右，不再显示 Provider 标题。图标复用供应商配置中的 logo 和已有深浅主题资源，无 logo 时使用通用模型图标。供应商子菜单中的接入方式标识紧跟名称（间距 8px），不推到行尾；当前选中标记保留在右侧，末尾分割线下放置 Manage models；合并弹层底部不重复显示此入口。空目录时仍可打开子菜单进入模型管理。其他使用 ModelConfigSelect 的界面保持原布局。
 
@@ -30,7 +61,7 @@ Provider 行左侧依次为当前供应商图标、名称、接入方式标识�
 
 子菜单使用 Portal 避免父菜单裁切。窄屏侧向空间不足时，子菜单允许覆盖父菜单并避开 Provider 触发器行，保持高于父菜单的层级；不改变 Provider 选择和模型切换逻辑。
 
-切换 Provider 立即选择该分组按目录顺序的第一个未锁定模型，沿用已有 onSelectModel 更新 Composer，Think 由既有模型切换逻辑同步为有效档位；未绑定草稿和已有会话均保持模型弹层打开。重复选择当前 Provider 保留其当前可用模型。没有可用模型的 Provider 仍可浏览和配置，但不覆盖当前模型，Think 禁用。滑杆按 Option Spec 的原始顺序逐格选择，不排序、不转换成 Token Budget。仅 Off 单档隐藏整个 Effort 区域及分割线；其他单档禁用滑杆但显示档位；无模型／无有效档位不制造默认选择。选择档位保持模型弹层打开；已有会话等待 ACK 时禁用模型项、Provider 和滑杆，ACK 后在原面板恢复操作。点击外部或 Escape 收起。桌面关闭后恢复输入焦点；手机不主动弹出软键盘。
+切换 Provider 立即选择该分组按目录顺序的第一个未锁定模型，沿用已有 onSelectModel 更新 Composer，Think 由既有模型切换逻辑同步为有效档位；未绑定草稿和已有会话均保持模型弹层打开。重复选择当前 Provider 保留其当前可用模型。没有可用模型的 Provider 仍可浏览和配置，但不覆盖当前模型，Think 禁用。滑杆按 Option Spec 的原始顺序逐格选择，不排序、不转换成 Token Budget。仅 Off 单档隐藏整个 Effort 区域及分割线；其他单档禁用滑杆但显示档位；无模型／无有效档位时弹层不制造默认选择（新建任务无草稿时的 Recent 补档属于草稿初始化，见下节）。选择档位保持模型弹层打开；已有会话等待 ACK 时禁用模型项、Provider 和滑杆，ACK 后在原面板恢复操作。点击外部或 Escape 收起。桌面关闭后恢复输入焦点；手机不主动弹出软键盘。
 
 ### 模型菜单关闭
 
@@ -48,6 +79,58 @@ Provider / Effort 操作 → 原有选择链路 → 菜单保持打开
 外侧点击回归原因：Radix 打开 modal 菜单后将 body 的 pointer-events 设为 none，但插件 webview 显式设置 auto，继续接收点击；guest 内事件不冒泡到宿主 document，因此菜单没有收到外部 pointerdown。Electron 事件采样确认该次点击执行了插件按钮，菜单仍为打开态。合并菜单打开期间提供透明指针层，放在插件页面之上、Composer 和浮窗之下，复用 Radix 的外部关闭逻辑，保留工具栏菜单互切。该层与菜单共用 open，不保存额外状态。
 
 回归验证：菜单组件单测 47 条、Electron webview / 手机宽度 iframe 深浅主题交互 4 条、完整桌面工具栏 11 条通过，覆盖选模型后保持打开及随后一次外侧点击关闭。浏览器候选通过 `node --test packages/ui/test/browser/manual-review/pending/composer-menu-dismiss.test.mjs` 运行，产物在 `packages/desktop/.e2e-artifacts/composer-menu-dismiss/`。未覆盖 Windows/Linux 原生窗口、手机真机和远控连接；插件资源采用测试页，不验证插件安装或 Agent 握手。
+
+## 空档位提示与新建任务补档（2026-11-23）
+
+背景：用户在设置里自定义模型的 `reasoningLevel.values` 后，原来选的档位可能不在新列表里。旧界面在按钮和 Effort 标题显示「—」，白色滑块停在最左（像已选第一档），发送被静默禁用。2026-11-20 产品确认本节规则。
+
+### 新建任务补档
+
+只改「新建任务且没有文字草稿」这一条初始化路径（`initializeNewTaskDraft`；首次分享导入共用同一初始化）。用当前 ModelSelectionView 校验 Recent 的 modelSelection：
+
+| Recent 状态                        | 新建草稿的选择                                                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------ |
+| 模型在，档位在 `values` 里         | 原样沿用                                                                             |
+| 模型在，档位不在 `values` 里或缺失 | 同模型最高档（`values` 最后一项），与主动选模同一规则（`completeNewModelSelection`） |
+| 模型或 Provider 不在 View 里       | 原样保留；界面留空，不换成其他模型                                                   |
+| 没有 Recent                        | 沿用 View 推荐值                                                                     |
+
+```text
+新建任务（没有文字草稿）
+  └─ 读取所属范围 Recent ─→ ModelSelectionView 校验
+        ├─ 有效 ─────────────────────→ 沿用
+        ├─ 模型在、档位失效或缺失 ───→ 同模型最高档（只改本次草稿）
+        └─ 模型或 Provider 不在 ─────→ 原样保留（留空）
+已有任务（含冷恢复）/ 已有文字草稿 / 其他入口 ─→ 不补档，失效档位留空
+```
+
+- 补档只改本次草稿，不改写 Recent。Recent 仍只在真实发送被接纳时更新。
+- [草稿模型迁移](chat/draft-model-migration.md)的来源和 base 仍是存储的原 Recent，改写 Recent 仍按存储值比对。补档后当前选择不是 base，本次打开按「当前选择已不是 base」跳过，不写标记；改前同一情况因有效选择为空也跳过、不写标记。发送被接纳后 Recent 变为有效档位，下次打开再判定。
+- 不新增状态，不加超时。补档时在开发构建输出 `[new-task-draft]` debug 日志（原档位与补后档位）。
+- 已有任务（含冷恢复）、已有文字草稿、定时任务、闲时任务、子智能体、飞书机器人等其他场景的失效档位仍留空，等用户选择。发送门禁不变：档位为空时不能发送。
+
+### 空档位样式
+
+档位为空：已选模型，模型的档位列表已知，当前档位不在列表里。
+
+- 按钮：原「—」改为 Lucide `InfoIcon`（`size-3.5`，`aria-hidden`，`text-icon-blue`）。`text-icon-blue`（`--color-icon-blue`）与自主模式（guarded）权限按钮同一语义 token，深浅主题由 token 决定。按钮收起态（只剩模型名，或只剩模型图标）中，图标和原来的档位文字一样收起，竖条仍显示空槽。档位列表未就绪（目录首次加载）时不显示图标，也不显示横线。
+- 弹层标题行：档位为空或浏览其他分组时，原「—」改为占位文案「选择思考档位」，颜色 `text-icon-blue`。值区 `min-w-0 truncate`，长文案单行截断，悬停显示完整文字（`title`）；标题和快捷键键帽不收缩，弹层宽度不变（`w-72`）。
+- 滑杆：档位为空或浏览其他分组时不渲染白色滑块，轨道和圆点保持未填充。原生 range 保留，点击、拖拽、按键松开才提交的规则不变，点哪格选哪格（包括首格）。选中后滑块照常出现，按钮图标消失。
+- 无障碍：滑杆 `aria-valuetext` 用占位文案；已选模型但档位为空时，按钮无障碍名称拼接占位文案。不另加悬停提示，按钮原有「选择模型」Tooltip 不变。
+- 多语言：复用 `chat.toolbar.thoughtLevel.placeholder`，不新增 key（zh-CN 选择思考档位 / en-US Select reasoning level / ja-JP 推論レベルを選択 / ko-KR 추론 수준 선택 / ru-RU Выберите уровень рассуждения）。俄文最长，用它验证截断。Effort 标题 `chat.toolbar.combined.effort` 不变。
+- 桌面和手机 `/remote` 共用 `packages/ui` 组件，一起生效。
+
+验收用例：`packages/desktop/test/e2e/conversation-session/composer/manual-review/pending/conversation-session-composer-empty-reasoning-level.test.ts`（ERL-01–03，见 case catalog）；已有任务冷恢复留空由 `conversation-session-unbound-resume.test.ts` 断言。连接切换后 Effort 显示有效档位，由 CTP-22/32 断言 Effort 值区没有 `data-composer-thought-empty`（原断言「不含 —」在新样式下恒为真，2026-11-24 改）。
+
+验证（2026-11-23，Linux 容器 Electron）：
+
+- ERL-01–03 在 `desktop-e2e-20261123-083055-994` 中 3/3 通过。改前同一 spec 跑在 `5ae627d94b` 的界面源码上：ERL-01 草稿档位为空、按钮显示「—」（`desktop-e2e-20261123-082511-783`）；ERL-03 按钮与 Effort 标题显示「—」，白色滑块停在首格（`desktop-e2e-20261123-082904-717`）。
+- 草稿模型迁移候选（DMM-01–08、11–13）回归 1/1 通过（`desktop-e2e-20261123-085010-359`）。开发构建下核对补档 debug 日志：只有档位失效或缺失时输出，`recentModelSelection` 等于存储的原 Recent。
+- DB109 的空档位断言通过。该用例后面的重选档位步骤，以及工具栏 spec 的 10 条用例，在模型弹层打开时等待触发按钮可点击而超时；改前基线在同一环境同样失败（`desktop-e2e-20261123-084141-756`），本次未处理。
+- 组件浏览器截图：zh-CN / en-US / ru-RU × Zai Light / Zai Dark × 1200px / 390px，另有 ja-JP、ko-KR 浅色桌面。图标与标题占位文案颜色等于自主模式按钮颜色；俄文单行截断，快捷键键帽完整，弹层宽 288px；点格后滑块出现。截图不入库。
+- 2026-11-24 CTP-22/32 断言维护：Linux 容器正式入口在新断言之前失败（测试 helper 在 Provider 子弹层退出动画期间按 Escape，模型弹层没有关闭；改前基线相同）。本地临时绕过这个时序后 4/4 通过，新断言实际执行。DB109 与工具栏 10 条的失败集合不变，与这个时序无关。记录见 [Team Plan E2E Cases](testing/coding-plan-team-e2e-cases.md)。
+- 工具栏 spec 的实际执行范围（`desktop-e2e-20261124-063756-416`）：「合并模型/思考弹层与模式 picker 互斥」在第 755 行打开模式 picker 时失败；失败前第 644–752 行的滑杆轨道几何、滑块与填充动效、Effort 值区与快捷键同行布局和键帽样式都已执行并通过（已选档位状态）。第 849、1120 行所在用例在更早的 `switchV4Model` 处失败，没有执行。
+- 未覆盖：macOS / Windows 桌面、手机 `/remote` 实机。
 
 ## 整体压缩优先级
 
@@ -367,7 +450,7 @@ OAuth 连接初始化冲突后不再执行自动连接校正：该登录操作�
 
 1. 值相同也要递增操作版本。
 2. 这次写入用 `account-settings` 触发器向所有在线远端推送一轮 Provisioning。
-3. 目标 Host 的 refresh 只返回“请求之后才开始”的那一轮，所以要等推送写完。
+3. 保存后要等这一轮推送在远端完成，再刷新目标 Host 并核对（见下节「保存后等待远端下发结果」）。
 
 用户日志里，5 次切回各触发一轮远端同步，每轮 1.4～5.5 秒。
 
@@ -396,7 +479,8 @@ Renderer 共享设置快照也要重读：原流程靠保存时的 `update` 刷�
   │     │     → 重读共享设置快照 → 目标 Host 当前目录 → 选模型 → 展示回执
   │     └ 否则 ↓
   └ 其他情况
-        → 保存设置（CAS）→ Provisioning → 根/目标 refresh → 核对 → 选模型 → 展示回执
+        → 保存设置（CAS）→ 根 refresh → 远程：等 Provisioning lane 结果 → 目标 refresh → 核对
+        → 选模型 → 展示回执
 ```
 
 已接受的行为变化：
@@ -407,6 +491,44 @@ Renderer 共享设置快照也要重读：原流程靠保存时的 `update` 刷�
 不变的部分：真正更换身份（个人 ↔ 团队、团队之间）的同步成本不变。设置页切换连接不经过这个 owner，不受影响。两个窗口同时切换同一品牌时，最终身份仍以共享设置为准。另一个窗口已切到某个团队时，在本窗口点击该团队行，也按共享设置生效。
 
 验收：CTP-32（`docs/testing/coding-plan-team-e2e-cases.md`）。执行“个人 → 普通 API → 个人”和“团队 → 普通 API → 同一团队”，切回后 `providerFamilyDomainUpdatedAt` 与连接映射都不变，模型回到套餐 Provider，思考档位完整，没有错误。CTP-33：模拟另一个窗口把团队 A 改成团队 B，本窗口 Host 未刷新；在 Composer 点击团队 B 行，根 Host 的 `connectionKey` 变为团队 B，连接标签显示团队 B，设置版本不变，没有错误。CTP-28/29/31 的同连接重试、CTP-22 的跨身份切换按原断言回归。远程工作区由 RPR-01（`docs/conversation-session-case-catalog.md`）覆盖：切回已生效连接时没有 `account-settings` 同步；远端未同步时回退原流程，重新推送一次。
+
+### 保存后等待远端下发结果（2026-11-16）
+
+问题：SSH 工作区里，在 Composer 切换套餐连接（例如团队 → 个人）时，偶发或连续报“切换连接失败”，并回滚到原连接（ZCT-2121942668678008832）。
+
+根因：保存后的核对依赖时机，不依赖结果。
+
+1. 保存设置只让根 Host 向 Main 发一个 `account-settings` 通知。Main 的 Provisioning lane 异步执行下发。lane 正在执行上一轮时，本次只排成尾随轮。
+2. 连接 owner 不等下发，马上 refresh 目标 Host。目标 Host 的 refresh 只读远端当前的设置文件。它不知道有一轮下发还在路上，不会等它。
+3. 远端还是旧连接时，`connectionKey` 比对失败，抛出 `Target connection has not synchronized`，然后回滚。回滚又排一轮下发。用户马上重试时，lane 还在执行回滚轮，本次又排在后面，所以会连续失败。
+
+规则：远程工作区保存连接后，先等 Main lane 的执行结果，再 refresh 目标 Host 并核对。
+
+- 等待用根 Host 的 `providerProvisioningStatusService.getStatus({ sourceServerId, waitForIdle: true })`。数据同步页使用同一个接口。它只读，不推进 generation，也不触发下发。
+- 顺序有保证：设置写入后，根 Host 先同步发出 `account-settings` 通知，`update` 才返回。等待请求在这之后从同一个 Host 经同一条消息通道发给 Main，所以 Main 一定先推进 generation，再处理等待。`waitForIdle` 会等到当前 drain 结束，包括尾随轮。
+- 结果为 `failed` 时，按切换失败处理，走原有回滚。错误带上 lane 的 `errorCode`，用于区分“下发失败”和“下发成功但身份不一致”。
+- 结果为成功时，远端 apply 返回前已经刷新过账号源和 registry。这时 refresh 目标 Host，读到的就是本次下发的连接。`connectionKey` 比对保留：另一个窗口可能在这期间又改了设置。
+- 下列情况不等待，保持原行为：没有 lane 服务（Web、手机远控），工作区身份里没有 `sourceServerId`（旧格式、Direct URL Server），lane 返回“无 lane”，回滚时的恢复同步（`restoring`）。
+- 不加超时。远端 apply 挂住时，loading 一直持续，直到连接关闭（`ConnectionClosed`）或组件卸载。这与数据同步页“同步中”的语义一致。
+
+```text
+修复前：update ─▶ Host 通知 Main（异步下发）
+        base.refresh ─▶ target.refresh ─▶ 远端读文件：下发可能未到 ✗ → 回滚
+修复后：update ─▶ Host 通知 Main：generation+1，开始 drain
+        base.refresh ─▶ getStatus(waitForIdle) ─▶ drain 结束（含尾随轮）
+          ├ failed  → 切换失败（带 errorCode）→ 原有回滚
+          └ success → target.refresh ─▶ 远端已是新连接 → 核对 ✓
+```
+
+已接受的行为变化：
+
+- 跨身份切换的 loading 包含整轮下发的时间。lane 正忙时，还包含尾随轮。
+- 远端返回 `rollback_failed` 等失败，但远端设置碰巧已是新连接时，原来可能判为成功，现在判为失败并回滚。
+- 切换时连接断开或重连：等待随 drain 结束而返回，再由 `connectionKey` 比对或 lane 失败结果报错。
+
+验收：RPR-02（`docs/conversation-session-case-catalog.md`）。远端访问账号 mock 的请求经延迟代理变慢：设置页把连接改为团队，远端写入团队后仍在慢速刷新，此时在 Composer 点个人。修复前报“切换连接失败”并回滚；修复后没有错误，本机和远端都是个人，最后一轮 `account-settings` 下发为 `applied`。RPR-01、CTP-22/28/29/31/32/33 按原断言回归。
+
+验证（2026-11-16）：RPR-02 修复前失败、修复后连续 2 次通过，RPR-01 回归通过（证据见 case 目录）。本机 Electron 上 CTP-22 双向、CTP-28、CTP-32 双向、CTP-33 通过（`packages/desktop/.e2e-artifacts/zct2121-ctp-regression/`）。CTP-29/31 在准备阶段失败（`chat-model-select-trigger: not-started`），换回修复前的 hook 后失败特征相同（`packages/desktop/.e2e-artifacts/zct2121-ctp-baseline/`），属既有问题，未处理。
 
 ### 旧 CLI 附件输入兼容
 

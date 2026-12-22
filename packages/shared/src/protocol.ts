@@ -6,6 +6,7 @@ import type { ZCodeProvider } from "./zcode-task-types-core.js";
 import type { WorkspacePurpose } from "./workspacePurpose.js";
 import type { DynamicWorkflowMode } from "./dynamic-workflow-feature.js";
 import type { EmbeddedBrowserViewportPreference } from "./browser-use/command-metadata.js";
+import type { BrowserUseDefaultBrowser } from "./browser-use/backend.js";
 import type { AppToolSearchMode } from "./app-runtime-preferences.js";
 
 // ── Domain types ──
@@ -75,9 +76,21 @@ export interface SystemInfo {
 
 /**
  * 支持的界面语言（BCP-47）。顺序即设置页下拉的展示顺序。
+ * 语言集合、顺序与 Z.ai 手机 App 的语言选择器保持一致（阿拉伯语手机端暂时隐藏，这里也不加）。
  * 新增语言的步骤见 docs/i18n/ui-locales.md。
  */
-export const SUPPORTED_LOCALES = ["zh-CN", "en-US", "ja-JP", "ru-RU", "ko-KR"] as const;
+export const SUPPORTED_LOCALES = [
+  "zh-CN",
+  "en-US",
+  "ja-JP",
+  "ko-KR",
+  "es-ES",
+  "pt-BR",
+  "ru-RU",
+  "id-ID",
+  "hi-IN",
+  "tr-TR",
+] as const;
 
 /** 支持的语言 */
 export type Locale = (typeof SUPPORTED_LOCALES)[number];
@@ -285,6 +298,10 @@ export interface AppSettings {
   httpProxyNoProxy?: string;
   /** 自定义 PEM 根证书路径；下次启动 app/agent 时用于 renderer 校验与 agent NODE_EXTRA_CA_CERTS。 */
   httpProxyCaCertPath?: string;
+  /** 本机预装工具的自动准备偏好；由预装工具进程写入。 */
+  preinstalledToolsAutoInstall?: boolean;
+  /** Agent 禁用预装版本的工具；缺省全部开启，仅由本机预装进程写入。 */
+  preinstalledToolsAgentDisabled?: string[];
   /**
    * 内置浏览器忽略 HTTPS 证书校验错误（自签名、过期、域名不匹配等），用于访问内网测试站点。
    * 只影响内置浏览器出口，不影响 ZCode 自身对后端与模型 API 的请求。默认关闭，重启后生效。
@@ -292,6 +309,8 @@ export interface AppSettings {
   embeddedBrowserAllowInsecureCertificates?: boolean;
   /** 文件树单击本地 .html 文件时在内置浏览器打开（默认 false：沿用源码预览）。右键「打开」始终是源码预览。 */
   fileTreeHtmlClickOpensBrowser?: boolean;
+  /** 用户没在对话里指定浏览器时，Browser Use 默认用内置浏览器（iab）还是用户的 Chrome / Edge。只存本机。 */
+  browserUseDefaultBrowser?: BrowserUseDefaultBrowser;
   /** 人类用户主动打开 Browser tab 时的一次性显示偏好；Agent Browser Use 不读写。 */
   embeddedBrowserViewportPreference?: EmbeddedBrowserViewportPreference;
   /**
@@ -364,8 +383,14 @@ export interface AppSettings {
   nativeSearchEnhancementsEnabled?: boolean;
   /** 新建或冷恢复时读取；已有 Runtime 保持原策略。 */
   toolSearchMode?: AppToolSearchMode;
+  /** token 预算提醒；新建或冷恢复时读取，已有 Runtime 保持原值。默认关闭。 */
+  totalTokensReminderEnabled?: boolean;
+  /** Agent 是否总在后台运行；新建或冷恢复时读取，已有 Runtime 保持原值。默认开启。 */
+  agentAlwaysBackgroundEnabled?: boolean;
   /** 新建或冷恢复 Session 是否启用 Memory；默认关闭。 */
   memoryEnabled?: boolean;
+  /** Agent 回复语言（自由文本，未设置时跟随对话语言）；只由 Main 写入，见 docs/i18n/agent-reply-language.md。 */
+  replyLanguage?: string;
   onboardingOccupation?:
     | "office"
     | "developer"

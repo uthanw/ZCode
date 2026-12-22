@@ -44,7 +44,13 @@ append-only session event 记录可恢复状态，包括用户消息、模型结
 - `status`
 - `error`
 
-日志 payload 必须先经过 redactor。默认敏感 key 包括 `apiKey`、`token`、`authorization`、`cookie`、`password`、`secret`、`credential`。
+日志 payload 必须先经过 redactor。默认敏感 key 包括 `apiKey`、`token`、`authorization`、`cookie`、`password`、`secret`、`credential`。命中敏感 key 后按以下顺序判断：
+
+- key 在计数键白名单里时不算敏感 key，值原样保留，嵌套对象照常递归（如 `inputTokens`、`cacheReadTokens`、`maxOutputTokens`、`providerBaseTokenCount`、`cache_read_input_tokens`、`inputTokenDetails`），用于排查压缩、超窗和额度问题。白名单是 `@zcode/shared` 的 `isTokenCountKeyName`，与桌面端手动导出、反馈上传共用，逐个列出，不放行任意 `*Tokens`（规则见 [日志导出的脱敏白名单](../../../../../docs/desktop/log-export-retention.md#redaction-allowlist)）。CLI 日志新增计数 key 时，要加进这份白名单。
+- 值是布尔、`null` 或 `undefined` 时原样保留（如 `hasAccessToken`、`totalTokensReminderEnabled`）。`undefined` 序列化时不写这个 key：没有值的敏感 key（如未配置的 `apiKey`）不写成 `[Redacted]`，否则看起来像有值被删掉了。
+- 其余值写成 `[Redacted]`：字符串、对象、数组，以及 `password`、`token`、`accessToken`、`refreshTokens` 下的数字口令。
+
+反馈诊断包的上传脱敏使用同一份白名单，见 [反馈诊断日志上传边界](../../../../../docs/feedback-log-export-alignment.md)。
 
 错误日志必须保留可诊断的原因链。凡是通过 `logger.error(message, error, context)` 写出的错误，JSONL 中的 `error` 字段必须至少包含外层错误的 `name`、`message`、稳定 `code` / `type`（如果存在），并递归记录 `cause` 的同类摘要。错误对象上的结构化 `context` 也必须进入日志并经过 redactor。`turn.failed` 不能只留下 `UNKNOWN_ERROR`，必须能直接从日志定位原始失败原因，例如 provider 缺少 API key、模型请求非法、权限拒绝或工具执行失败，而不需要再查询 session storage。
 
@@ -197,3 +203,14 @@ ZCode app-server `session/new` 至少记录：
 - ZCode app-server `session/new` 日志覆盖 validate/config/create app/register/notify commands/total 阶段，每条阶段日志包含非负 `durationMs` 和同一个 `traceId/sessionId`。
 - 日志文件名使用本地日历日，`2026-05-05 02:46 +0800` 必须写入 `zcode-2026-05-05.jsonl`，不能因为 UTC 仍是 `2026-05-04` 而落到前一天文件。
 - 启动完成后调度日志保留清理，默认延迟 60 秒，最多保留最近 7 个本地日历日的 `zcode-YYYY-MM-DD.jsonl`，且清理失败不影响 CLI/TUI/ZCode app-server 主流程。
+
+## Message 首响归属事实
+
+TurnStarted 可附带 `isFirstMessage`：从当前 `queueItemId`（无 intent 时用 inputId）
+对应的持久 session_input 读取，接纳序号从 0 开始，取消或出队不重置。首条接纳且
+运行 turnNumber 为 0 才确认为首条；旧会话缺乏完整接纳历史时省略，不影响执行。
+V4 保持原有 turn.started 字段集合，另发独立 turn.admission 通知携带该标识和
+原始 intent.admittedDelivery 映射；guide 保留未知 sendMode。模型请求 usage 复用
+model.request.metrics，保留缺失/0 与 cacheTokens 回退，不改 usage.delta 的 strict 格式。
+消费端与六个 completion 属性的完整语义见
+[会话遥测规格](../../../../../docs/monitoring/conversation-telemetry-v4.md#message-首响归属2026-11-10)。

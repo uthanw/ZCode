@@ -101,6 +101,7 @@ function textDelta(log: EventLog, text: string): SessionEvent {
 interface HostStub {
   frames: ConversationTopicFrame[];
   telemetryFacts: ConversationTelemetryFact[];
+  telemetryNotifications: Array<{ channel: string; value: unknown }>;
   executed: CommandEnvelope[];
   errors: Array<{ scope: string; error: unknown }>;
   sessions: Set<string>;
@@ -140,6 +141,7 @@ function makeHost(): HostStub {
   return {
     frames: [],
     telemetryFacts: [],
+    telemetryNotifications: [],
     executed: [],
     errors: [],
     sessions: new Set(["session-1"]),
@@ -181,7 +183,16 @@ function makeGateway(host: HostStub): ConversationV4Gateway {
         return { status: host.resumeOutcome };
       },
       emitWireFrame: (wire) => collectCompleteConversationFrame(host.frames, wire),
-      emitConversationTelemetryFact: (fact) => host.telemetryFacts.push(fact),
+      emitConversationTelemetryFact: (fact) => {
+        host.telemetryFacts.push(fact);
+        host.telemetryNotifications.push({ channel: "fact", value: fact });
+      },
+      emitTurnAdmissionTelemetry: (value) => {
+        host.telemetryNotifications.push({ channel: "admission", value });
+      },
+      emitTurnFailureTelemetry: (value) => {
+        host.telemetryNotifications.push({ channel: "failure", value });
+      },
       onTargetCompleted: (sessionId, event) => {
         host.projectionEvents.push({ sessionId, event });
       },
@@ -338,6 +349,92 @@ describe("订阅与帧调度", () => {
     expect(result.initialFrame?.payload.kind).toBe("snapshot");
     // 初始帧只进入 server 内部 dispatch result，不走 online notification 出口。
     expect(host.frames).toHaveLength(0);
+  });
+
+  it("失败轮先发送同 eventId 的独立归因通知，再发送兼容旧 App 的 turn.terminal", () => {
+    const host = makeHost();
+    const gateway = makeGateway(host);
+    const log = new EventLog();
+    gateway.ingest("session-1", sessionCreated(log));
+    gateway.ingest(
+      "session-1",
+      log.push(
+        SessionEventType.TurnStarted,
+        { turnNumber: 1, inputId: "command-1" },
+        { turnId: "turn-1" },
+      ),
+    );
+    const failed = log.push(
+      SessionEventType.TurnError,
+      {
+        turnPhase: "model",
+        inputId: "command-1",
+        error: {
+          type: "unknown_error",
+          code: "model_request_failed",
+          message: "Model request failed.",
+          attribution: { source: "provider", reason: "server_error", statusCode: 502 },
+        },
+      },
+      { turnId: "turn-1" },
+    );
+    gateway.ingest("session-1", failed);
+    gateway.ingest("session-1", failed);
+
+    expect(host.telemetryNotifications.map(({ channel }) => channel)).toEqual([
+      "fact",
+      "failure",
+      "fact",
+    ]);
+    expect(host.telemetryNotifications[1]?.value).toMatchObject({
+      kind: "turn.failure",
+      eventId: String(failed.id),
+      sourceCommandId: "command-1",
+      errorReason: "server_error",
+      errorStatusCode: 502,
+    });
+    expect(host.telemetryNotifications[2]?.value).toMatchObject({
+      kind: "turn.terminal",
+      eventId: String(failed.id),
+      sourceCommandId: "command-1",
+      status: "failed",
+    });
+    expect(host.telemetryNotifications[2]?.value).not.toHaveProperty("errorReason");
+    gateway.dispose();
+  });
+
+  it("先发送兼容旧 App 的 started，再发送同 eventId 的独立接纳通知", () => {
+    const host = makeHost();
+    const gateway = makeGateway(host);
+    const log = new EventLog();
+    gateway.ingest("session-1", sessionCreated(log));
+    const started = log.push(
+      SessionEventType.TurnStarted,
+      {
+        turnNumber: 1,
+        inputId: "command-1",
+        isFirstMessage: true,
+        intent: { admittedDelivery: "queue" },
+      },
+      { turnId: "turn-1" },
+    );
+    gateway.ingest("session-1", started);
+    gateway.ingest("session-1", started);
+
+    expect(host.telemetryNotifications.map(({ channel }) => channel)).toEqual([
+      "fact",
+      "admission",
+    ]);
+    expect(host.telemetryFacts[0]).not.toHaveProperty("isFirstMessage");
+    expect(host.telemetryFacts[0]).not.toHaveProperty("sendMode");
+    expect(host.telemetryNotifications[1]?.value).toMatchObject({
+      kind: "turn.admission",
+      eventId: String(started.id),
+      sourceCommandId: "command-1",
+      isFirstMessage: true,
+      sendMode: "queued",
+    });
+    gateway.dispose();
   });
 
   it("只从 live ingest 发送 telemetry fact，并按 eventId 有界入口去重", () => {

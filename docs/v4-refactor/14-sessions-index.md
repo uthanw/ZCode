@@ -18,6 +18,33 @@ store/transport 已投入主链路。
 
 ## Schema
 
+### 关闭保护的活动摘要（2026-11-12）
+
+`SessionSummary.hasCompactWork` 是可选布尔字段，由当前快照的
+`control.activeWorks.some(work => work.kind === "compact")` 派生。新 CLI 总是写布尔值；旧帧缺失时按
+false 读取，冷存储摘要不恢复运行中的 compact。该字段参与摘要判等，开始与结束都必须产出 upsert。
+
+桌面关闭保护按 session 去重：`phase` 为 `prewarming`/`running`、`hasBackgroundWork === true` 或
+`hasCompactWork === true` 任一成立即活动。不改变 phase、列表 spinner 或持久 task status 的含义。
+pending commands、pending interactions、其他独立 activeWorks、手动终端和未来的自动任务不新增保护条件。
+
+Host 的既有 task-index syncer 在完整快照/增量批次应用后派生活动数，复用 taskRuntimeReporter 上报 Main。
+初始快照也必须上报当前活动数，不能因静默落库而漏报；同一 session 同时前台/后台/compact 只计一次。
+runtime unavailable 撤销该代际贡献，旧帧不得复活；新代际等新快照建立基线，dispose 发布零。
+同代断档恢复沿用最近已证实的计数，不能因为重订阅短暂清空而假装任务结束。
+
+```text
+CLI session snapshot -> sessions-index summary -> Host syncer 原子归约 -> Main 活动数 -> 现有退出确认
+```
+
+关闭行为与验收边界见 [会话活动退出确认](../desktop/session-activity-close-confirmation.md)。
+
+### 当前执行的发起方（2026-11-23）
+
+`SessionSummary.activeInputClientId` 是可选字符串，取自 `control.activeWorks` 中 primaryTurn 的 `clientId`，即启动当前执行的输入在命令信封上的 `clientId`。只有执行中且该输入带 clientId 时才出现；执行结束后缺席。CLI 只透传原值，不含任何产品规则。该字段参与摘要判等。
+
+唯一消费方是 Host 的手机推送观察器：识别 ZBot 派发的执行并跳过推送，见 [移动端事件推送 §3.3](../web-remote-control/mobile-event-push.md#33-zbot-派发的执行不推送)。旧帧缺失按“非 ZBot”处理。侧栏和 UI 不读取它。
+
 `SessionSummary` 当前包含会话身份、workspaceId、phase、标题及 title source、父会话、创建/活动时间、
 usage 摘要，以及 permission/user-input 的轻量计数。它不能承载完整 interaction payload、conversation
 rows 或 tasks-index 组织态。

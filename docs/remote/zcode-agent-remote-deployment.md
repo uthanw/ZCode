@@ -50,6 +50,12 @@ NodeApiClient             RemoteAssetNetworkPort
 
 ### R3 Source Server release downloads (B-04)
 
+POSIX 完整包与组件包的可执行权限由目标发行布局决定，不依赖打包宿主的文件权限。
+Windows 的 NTFS 不保留 POSIX 执行位；生成 tar 时必须将 `bin/zcode`、`runtime/node`、
+随包原生搜索工具及 node-pty 的 `spawn-helper` 写为 `0755`，普通脚本、数据与声明文件不增加执行位。
+归档不携带宿主 xattr。安装端继续直接执行归档中的入口，不以安装时补权限掩盖坏包。
+工程回归须读取完整包和组件包的 tar 元数据，不能因 Windows 上 `stat.mode` 不支持执行位而跳过。
+
 The same Desktop network policy applies to `source-server-release.json` and the
 Source Server archive. The connection and management/update resolver callbacks
 must both pass the Window Host's existing `RemoteAssetNetworkPort`; descriptor
@@ -59,12 +65,20 @@ Desktop fetches only the descriptor; the remote archive download retains its
 remote network policy. No global dispatcher, task protocol, workspace identity,
 or continuous/replayable delivery behavior changes.
 
-Verification: an isolated resolver test forbids global fetch and observes both
-requests through the injected port. `SSH-P0-CONN-04` uses a clean remote target,
-a cold Desktop with explicit proxy settings, an empty local cache, and a CDN
-hostname available only through the case-local proxy. It asserts descriptor and
-archive requests, matching remote archive SHA, successful connection, and one
-Window Host. Proxy failure must fail without direct fallback.
+If the Desktop Host cannot resolve a release descriptor endpoint and no cached
+descriptor is available, it returns `source-server-release-dns-failed` for DNS
+failures. This code applies to both initial installation and updates, including
+remote-download mode. The connection UI identifies the download address and
+points users to their local network or ZCode proxy settings. The update action
+can retry the same update. The original DNS cause remains in Desktop logs.
+SSH target lookup failures continue to use `remote-host-not-found`.
+
+`SSH-P0-CONN-04` uses a disposable SSH target, an empty local cache and a CDN
+hostname available only through the case-local proxy. With the proxy configured,
+it verifies both requests, the installed archive SHA, the connection and the
+single Window Host. Without the proxy, a probe that reports an old version
+leads to the download DNS error and the update action. Proxy requests must fail
+without a direct fallback.
 
 ### Retained component installer failure contract
 

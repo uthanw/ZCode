@@ -12,11 +12,43 @@ Strikethrough follows the GFM specification rather than GitHub's permissive
 single-tilde extension: only `~~text~~` renders as strikethrough. A paired single
 tilde such as `~text~` remains literal text in completed and streaming messages.
 
+Bare URL literals end at CJK punctuation (U+3000–U+303F, U+FF00–U+FFEF), and at
+a CJK letter that directly follows an emphasis marker (`*`, `_`, `~`). GFM only
+ends a bare URL at ASCII whitespace or `<`, so `**https://example.com**（说明`
+would otherwise pull the closing `**（说明` into the URL and leave the opening
+`**` as literal text. Before parsing, `normalizeMarkdownCjkBareUrls`
+(`packages/ui/src/lib/markdownCjkBareUrl.ts`) finds each bare URL that such a
+CJK boundary ends, trims the GFM trailing punctuation (`? ! . , : * _ ~` and an
+unbalanced `)`), and writes it as `<url>` (`www.` URLs become
+`[www.x](http://www.x)`). The emphasis then pairs during parsing and only the URL
+is a link. Text in inline code, fenced code (including fences indented inside
+list items or prefixed by `>` in blockquotes), indented code blocks, link labels,
+link destinations, existing `<url>` autolinks, and HTML attributes stays
+unchanged. A non-list line indented by four spaces or a tab is always skipped, so
+a bare URL in an indented list continuation paragraph keeps the plain GFM
+rendering. A URL that ends at whitespace or at the end of the text also stays
+unchanged, so the behavior of non-CJK text and of a URL that is still streaming
+does not change. Known limitation: the scan is line based, so inline code that
+spans several lines is not detected and a URL inside it can still be rewritten.
+
 The markdown renderer now routes high-impact block elements through local UI
 components instead of relying only on Streamdown defaults:
 
 - Code fences use `CodeBlock` and `CodeViewer`, with syntax highlighting delayed
   while a message is streaming.
+- Code fences follow the effective light/dark appearance, not only the stored
+  theme preference. When the preference is `system`, `MessageResponse` reads the
+  applied appearance through `useResolvedTheme`, which watches the `dark` class
+  that `applyTheme` writes on the document root. It does not listen to
+  `matchMedia` directly: two independent `matchMedia` listeners fire in no fixed
+  order, and a component that re-renders before `applyTheme` reads stale CSS
+  variables (Mermaid kept light-theme text this way). The code theme reaches
+  mounted code blocks through a React context, so a theme change re-highlights
+  them in place. It does not change the Streamdown key, so a per-block wrap
+  toggle and an open Mermaid preview survive the switch; the preview keeps the
+  previous SVG until the new one is ready. The same message must stay readable
+  through light → dark → light for both the manual theme switch and the
+  follow-system path (catalog MCT01).
 - Tables use `markdown-table.tsx` for the action toolbar, bordered container,
   horizontal scroll, edge shadow hint, and wrapping cell content. Tables should
   keep natural column sizing so many columns can still expand into horizontal

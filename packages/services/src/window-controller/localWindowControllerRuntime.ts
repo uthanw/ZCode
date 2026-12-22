@@ -20,6 +20,11 @@ export function registerLocalWindowControllerService(services: ServiceCollection
   const agentService = services.getOptional(IZCodeAgentService);
   const runtime = createWindowHostControllerRuntime({
     createId: randomUUID,
+    readHostTaskList: (query) => {
+      // 与 desktop host 同款守卫：host 全局历史只在持久化 owner 在场时可读。
+      if (!taskService) throw new Error("Window Controller task service unavailable");
+      return taskService.listTaskList(query);
+    },
     resolveSource: (scope) => {
       if (scope.workspaceIdentity && isRemoteWorkspaceIdentity(scope.workspaceIdentity)) {
         return null;

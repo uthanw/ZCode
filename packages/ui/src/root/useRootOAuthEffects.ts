@@ -10,7 +10,12 @@ import { ZCODE_JWT_INVALID_BROADCAST_CHANNEL } from "@zcode/shared";
 import type { IServiceAccessor } from "@zcode/services";
 import { useAlertDialog } from "@/hooks/useAlertDialog.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import { reportAppTelemetryEvent, resolveProviderTelemetryLabel } from "@/lib/appTelemetry.js";
+import {
+  classifyOAuthLoginFailure,
+  reportAppTelemetryEvent,
+  reportOAuthLoginResult,
+  resolveProviderTelemetryLabel,
+} from "@/lib/appTelemetry.js";
 import { logger } from "@/logger.js";
 import type { ModelProviderFamilyConnectionSelection } from "@/lib/modelProviderFamilyConnectionSelection.js";
 import {
@@ -36,16 +41,17 @@ export async function handleOAuthCallbackSuccess(params: {
   refreshProviderState: () => Promise<void>;
   setUser: (user: UserInfo | null) => void;
   setOAuthError: (error: string | null) => void;
+  /** 登录结局埋点的回调路径；缺省不报 app_login_result（只有本窗口发起的登录才有）。 */
+  flow?: "polling" | "deep_link";
 }) {
   const loginProvider = resolveProviderTelemetryLabel(params.result.provider);
   params.setUser(params.result.userInfo);
   params.setOAuthError(null);
   if (params.refreshLatestModelProviderFamilySelection) {
     try {
-      const selection = await params.refreshLatestModelProviderFamilySelection(
-        params.result.provider,
-      );
-      if (selection) await params.refreshAppSettings?.();
+      await params.refreshLatestModelProviderFamilySelection(params.result.provider);
+      // 没有新选择时也可能已纠正账号用不了的 domain；设置缓存只在显式刷新时更新，所以总是刷新。
+      await params.refreshAppSettings?.();
     } catch (error) {
       // 账号已完成登录；自动初始化冲突或权益查询失败不能回滚主身份。
       logger.warn("[Root] OAuth 登录后保留既有连接，初始化未完成", {
@@ -66,6 +72,13 @@ export async function handleOAuthCallbackSuccess(params: {
           login_provider: loginProvider,
         },
       },
+      "Root",
+    );
+  }
+  if (params.flow) {
+    reportOAuthLoginResult(
+      params.platform,
+      { result: "success", flow: params.flow, loginProvider },
       "Root",
     );
   }
@@ -247,6 +260,7 @@ export function useRootOAuthEffects({
           await handleOAuthCallbackSuccess({
             result,
             platform,
+            flow: "polling",
             refreshLatestModelProviderFamilySelection: (provider) =>
               refreshLatestModelProviderFamilySelectionAfterLogin({ provider, services }),
             refreshAppSettings,
@@ -278,6 +292,18 @@ export function useRootOAuthEffects({
           });
           if (shouldApplyFailure) {
             setOAuthError(intl.formatMessage({ id: "login.oauth.loginFailure" }));
+            reportOAuthLoginResult(
+              platform,
+              {
+                result: "failed",
+                // 拿到会话后的初始化（选择 provider、刷新设置）失败也会走到这里。
+                reason: ownSuccessHandlerFailed
+                  ? "setup_failed"
+                  : classifyOAuthLoginFailure(error, "polling"),
+                flow: "polling",
+              },
+              "Root",
+            );
           }
           logger.error("[Root] OAuth 轮询处理失败:", error);
         })
@@ -325,6 +351,7 @@ export function useRootOAuthEffects({
         await handleOAuthCallbackSuccess({
           result,
           platform,
+          flow: "deep_link",
           refreshLatestModelProviderFamilySelection: (provider) =>
             refreshLatestModelProviderFamilySelectionAfterLogin({
               provider,
@@ -363,6 +390,17 @@ export function useRootOAuthEffects({
         });
         if (shouldApplyFailure) {
           setOAuthError(intl.formatMessage({ id: "login.oauth.loginFailure" }));
+          reportOAuthLoginResult(
+            platform,
+            {
+              result: "failed",
+              reason: ownSuccessHandlerFailed
+                ? "setup_failed"
+                : classifyOAuthLoginFailure(err, "deep_link"),
+              flow: "deep_link",
+            },
+            "Root",
+          );
         }
         logger.error("[Root] OAuth 回调处理失败:", err);
       }

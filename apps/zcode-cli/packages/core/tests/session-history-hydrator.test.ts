@@ -7,17 +7,26 @@ import {
   createSessionId,
   type FilePart,
   type MessageWithParts,
+  type ModelInputFormat,
+  type ModelInputMessage,
+  type ModelMessageContentBlock,
   type ToolArtifactStorePort,
 } from "@zcode/contracts";
 import { filePartToContentBlock } from "../src/agent/file-part-hydration.js";
 import {
   MessageHistoryImpl,
   countContextPrefixMessages,
+  createRuntimeUserEntry,
   realUserRuntimeMetadata,
+  systemReminderAttachmentEntry,
 } from "../src/agent/message-history.js";
 import { hydrateMessageHistoryFromSession } from "../src/agent/session-history-hydrator.js";
 import { buildRuntimeUserEntriesFromTurn } from "../src/runtime/helpers/conversation.js";
 import { projectMessagesWithMediaAttachmentPaths } from "../src/runtime/helpers/media-attachment-path.js";
+import {
+  isPdfPageLimitReference,
+  projectMessagesForInputFormat,
+} from "../src/runtime/helpers/media-capability.js";
 import { buildProviderRequestMessages } from "../src/runtime/helpers/provider-request-messages.js";
 import type { ResolvedTurnAttachment } from "../src/runtime/types.js";
 
@@ -422,6 +431,175 @@ describe("session history hydrator", () => {
         toolName: "",
       },
     ]);
+  });
+
+  it("restores entry time from the persisted rows", async () => {
+    // 静默提醒按条目时间计时（meta-user-context.md「Silent-turn reminder」）：assistant 用 time.completed，
+    // 缺失时用 time.created；其余条目用 time.created。同一条 assistant 拆出的条目与它的工具结果共用这条时间。
+    const sessionID = createSessionId("hydrate-entry-time");
+    const userID = createMessageId("user-entry-time");
+    const assistantID = createMessageId("assistant-entry-time");
+    const reminderID = createMessageId("reminder-entry-time");
+    const pendingID = createMessageId("assistant-entry-time-pending");
+    const assistant = (
+      id: ReturnType<typeof createMessageId>,
+      time: { created: number; completed?: number },
+      parts: MessageWithParts["parts"],
+    ): MessageWithParts => ({
+      info: {
+        id,
+        sessionID,
+        role: "assistant",
+        time,
+        parentID: userID,
+        modelID,
+        providerID,
+        mode: "build",
+        agent: "zcode-agent",
+        path: { cwd: "/tmp/project", root: "/tmp/project" },
+        cost: 0,
+        tokens: emptyTokens(),
+      },
+      parts,
+    });
+    const history = new MessageHistoryImpl();
+    await hydrateMessageHistoryFromSession({
+      history,
+      messages: [
+        userMessage(sessionID, userID, "inspect the code", 1_000),
+        assistant(assistantID, { created: 2_000, completed: 5_000 }, [
+          {
+            id: createPartId("entry-time-tool"),
+            callID: "inspect_1",
+            messageID: assistantID,
+            sessionID,
+            state: {
+              input: { path: "a.ts" },
+              output: "file body",
+              status: "completed",
+              title: "Read",
+              metadata: { schemaVersion: 1 },
+              time: { start: 3_000, end: 4_000 },
+            },
+            tool: "Read",
+            type: "tool",
+          },
+        ]),
+        {
+          info: {
+            id: reminderID,
+            sessionID,
+            role: "user",
+            time: { created: 6_000 },
+            agent: "zcode-agent",
+            synthetic: true,
+            visibility: "model-only",
+          },
+          parts: [
+            {
+              id: createPartId("entry-time-reminder"),
+              messageID: reminderID,
+              sessionID,
+              synthetic: true,
+              text: "The user hasn't heard from you in a while.",
+              type: "text",
+              metadata: { runtimeMessage: { source: "silent_turn_reminder" } },
+            },
+          ],
+        },
+        assistant(pendingID, { created: 7_000 }, [
+          {
+            id: createPartId("entry-time-text"),
+            messageID: pendingID,
+            sessionID,
+            text: "Still inspecting.",
+            type: "text",
+          },
+        ]),
+      ],
+    });
+
+    expect(
+      history
+        .toRuntimeEntries()
+        .map((entry) => [
+          entry.kind === "attachment" ? entry.metadata.source : entry.message.role,
+          entry.time,
+        ]),
+    ).toEqual([
+      ["user", 1_000],
+      ["assistant", 5_000],
+      ["tool", 5_000],
+      ["silent_turn_reminder", 6_000],
+      ["assistant", 7_000],
+    ]);
+  });
+
+  it("restores is_error for completed error results from the persisted marker only", async () => {
+    const sessionID = createSessionId("hydrate-completed-error-marker");
+    const userID = createMessageId("user-completed-error-marker");
+    const assistantID = createMessageId("assistant-completed-error-marker");
+    const history = new MessageHistoryImpl();
+    history.init("system prompt");
+    const completedBash = (callID: string, output: string, metadata: Record<string, unknown>) => ({
+      id: createPartId(callID),
+      callID,
+      messageID: assistantID,
+      sessionID,
+      state: {
+        input: { command: "exit 3" },
+        output,
+        status: "completed" as const,
+        title: "Bash",
+        metadata: { schemaVersion: 1, ...metadata },
+        time: { start: 3, end: 4 },
+      },
+      tool: "Bash",
+      type: "tool" as const,
+    });
+
+    await hydrateMessageHistoryFromSession({
+      history,
+      messages: [
+        userMessage(sessionID, userID, "run the command", 1),
+        {
+          info: {
+            id: assistantID,
+            sessionID,
+            role: "assistant",
+            time: { created: 2 },
+            parentID: userID,
+            modelID,
+            providerID,
+            mode: "build",
+            agent: "zcode-agent",
+            path: { cwd: "/tmp/project", root: "/tmp/project" },
+            cost: 0,
+            tokens: emptyTokens(),
+          },
+          parts: [
+            completedBash("bash_marked", "Exit code 3\nAUDIT_FAIL", { providerIsError: true }),
+            // 修复前存下的 part 没有标记：按成功结果回放，不按 `Exit code` 文字推断。
+            completedBash("bash_legacy", "Exit code 3\nAUDIT_FAIL", {}),
+          ],
+        },
+      ],
+    });
+
+    expect(providerMessages(history)).toContainEqual({
+      role: "tool",
+      content: "Exit code 3\nAUDIT_FAIL",
+      isError: true,
+      toolCallId: "bash_marked",
+      toolName: "Bash",
+    });
+    expect(providerMessages(history)).toContainEqual({
+      role: "tool",
+      content: "Exit code 3\nAUDIT_FAIL",
+      isError: false,
+      toolCallId: "bash_legacy",
+      toolName: "Bash",
+    });
   });
 
   it("rebuilds supported tool media and keeps unsupported binary attachments textual", async () => {
@@ -1283,8 +1461,14 @@ describe("session history hydrator", () => {
       '<plugin_reference>\nPlugins:\n- id: "demo@mkt-a"\n  skills: ["demo:search"]\n  mcp_servers: []\n</plugin_reference>';
     const liveHistory = new MessageHistoryImpl();
     liveHistory.init("system prompt");
-    liveHistory.addUser("use the referenced plugin", realUserRuntimeMetadata());
-    liveHistory.addAttachment("plugin_reference", reminder);
+    // live 条目加入历史的时间与持久化行的时间相同。
+    liveHistory.addEntries([
+      {
+        ...createRuntimeUserEntry("use the referenced plugin", realUserRuntimeMetadata()),
+        time: 1,
+      },
+      { ...systemReminderAttachmentEntry("plugin_reference", reminder), time: 2 },
+    ]);
 
     await hydrateMessageHistoryFromSession({
       history,
@@ -1675,7 +1859,13 @@ describe("session history hydrator", () => {
     } satisfies ResolvedTurnAttachment;
     const liveHistory = new MessageHistoryImpl();
     liveHistory.init("system prompt");
-    liveHistory.addEntries(buildRuntimeUserEntriesFromTurn("", [resolvedAttachment]));
+    // live 条目加入历史的时间与持久化行的时间相同。
+    liveHistory.addEntries(
+      buildRuntimeUserEntriesFromTurn("", [resolvedAttachment]).map((entry) => ({
+        ...entry,
+        time: 1,
+      })),
+    );
 
     const hydratedHistory = new MessageHistoryImpl();
     hydratedHistory.init("system prompt");
@@ -1878,6 +2068,157 @@ describe("session history hydrator", () => {
     ]);
   });
 
+  it("projects a PDF over the whole-input page limit identically live and after cold resume", async () => {
+    // 页数只在附件解析时取一次并随 FilePart 持久化；冷恢复必须凭它得到与热态相同的请求。
+    const sessionID = createSessionId("hydrate-pdf-page-limit");
+    const userID = createMessageId("user-pdf-page-limit");
+    const dataUrl = "data:application/pdf;base64,cGRm";
+    const artifactUri = "zcode-artifact://hydrate-pdf-page-limit/attachment-1";
+    const derivedPath = "/tmp/zcode-pdf-cache/hydrated-report.pdf";
+    const artifactStore = createMemoryArtifactStore(
+      { [artifactUri]: dataUrl },
+      { [artifactUri]: derivedPath },
+    );
+    const resolvedAttachment = {
+      contentBlock: {
+        type: "file" as const,
+        mediaType: "application/pdf",
+        name: "report.pdf",
+        dataUrl,
+        // source 与 attachmentRefFromFilePart 的恢复产物保持一致（id=part id、uri=part.url），
+        // 使 live/hydrated 对拍只比较顺序语义，不被元数据字段差异干扰。
+        source: {
+          id: "part_user-pdf-page-limit-file",
+          kind: "inline" as const,
+          uri: artifactUri,
+          mimeType: "application/pdf",
+          pageCount: 23,
+          placeholder: "report.pdf",
+          sizeBytes: 3,
+        },
+      },
+      filename: "report.pdf",
+      metadata: {
+        artifactUri,
+        pageCount: 23,
+        recoverability: "provider_ready" as const,
+        sizeBytes: 3,
+        storageKind: "artifact" as const,
+      },
+      mime: "application/pdf",
+      url: artifactUri,
+    } satisfies ResolvedTurnAttachment;
+
+    const liveHistory = new MessageHistoryImpl();
+    liveHistory.init("system prompt");
+    liveHistory.addEntries(
+      buildRuntimeUserEntriesFromTurn("Summarize the report.", [resolvedAttachment]),
+    );
+
+    const hydratedHistory = new MessageHistoryImpl();
+    hydratedHistory.init("system prompt");
+    await hydrateMessageHistoryFromSession({
+      artifactStore,
+      history: hydratedHistory,
+      messages: [
+        {
+          info: {
+            id: userID,
+            sessionID,
+            role: "user",
+            time: { created: 1 },
+            agent: "zcode-agent",
+            model: { providerID, modelID },
+          },
+          parts: [
+            {
+              id: createPartId("user-pdf-page-limit-text"),
+              messageID: userID,
+              sessionID,
+              text: "Summarize the report.",
+              type: "text",
+            },
+            {
+              id: createPartId("user-pdf-page-limit-file"),
+              messageID: userID,
+              sessionID,
+              type: "file" as const,
+              mime: "application/pdf",
+              filename: "report.pdf",
+              url: artifactUri,
+              metadata: resolvedAttachment.metadata,
+            },
+          ],
+        } satisfies MessageWithParts,
+      ],
+    });
+
+    const liveMessages = buildProviderRequestMessages({
+      entries: liveHistory.toRuntimeEntries(),
+    }).messages;
+    const hydratedMessages = buildProviderRequestMessages({
+      entries: hydratedHistory.toRuntimeEntries(),
+    }).messages;
+
+    const inputFormat: ModelInputFormat = {
+      supportsText: true,
+      supportsImage: true,
+      supportsVideo: true,
+      supportsAudio: false,
+      supportsPdf: true,
+    };
+    // 与请求组装相同的两步：超限 PDF 的路径写进引用文字，不再追加路径行。
+    const pathOptions = {
+      omitPathTextFor: (block: ModelMessageContentBlock) =>
+        isPdfPageLimitReference(block, inputFormat),
+    };
+    const liveRequest = await projectMessagesWithMediaAttachmentPaths(
+      liveMessages,
+      artifactStore,
+      pathOptions,
+    );
+    const hydratedRequest = await projectMessagesWithMediaAttachmentPaths(
+      hydratedMessages,
+      artifactStore,
+      pathOptions,
+    );
+    const liveProjection = projectMessagesForInputFormat(liveRequest, inputFormat);
+
+    expect(projectMessagesForInputFormat(hydratedRequest, inputFormat)).toEqual(liveProjection);
+    expect(liveProjection.messages.at(-1)?.content).toEqual([
+      { type: "text", text: "Summarize the report." },
+      {
+        type: "text",
+        text: `PDF file: ${derivedPath} (23 pages, 3 bytes). This PDF is too large to read all at once. You MUST use the Read tool with the pages parameter to read specific page ranges (e.g., pages: "1-5"). Do NOT call Read without the pages parameter or it will fail. Start by reading the first few pages to understand the structure, then read more as needed. Maximum 20 pages per request.`,
+      },
+    ]);
+
+    // 升级前持久化的 PDF part 没有页数：整份发送，与升级前的请求一致。
+    const legacyBlock = await filePartToContentBlock(
+      {
+        id: createPartId("user-pdf-page-limit-legacy"),
+        messageID: userID,
+        sessionID,
+        type: "file",
+        mime: "application/pdf",
+        filename: "report.pdf",
+        url: artifactUri,
+        metadata: {
+          artifactUri,
+          recoverability: "provider_ready",
+          sizeBytes: 3,
+          storageKind: "artifact",
+        },
+      },
+      artifactStore,
+    );
+    const legacyMessages: ModelInputMessage[] = [{ role: "user", content: [legacyBlock] }];
+
+    expect(projectMessagesForInputFormat(legacyMessages, inputFormat).messages).toBe(
+      legacyMessages,
+    );
+  });
+
   it("restores a zero-byte text attachment as Read context instead of a metadata placeholder", async () => {
     const sessionID = createSessionId("hydrate-zero-byte-attachment-only-text");
     const userID = createMessageId("user-zero-byte-attachment-only-text");
@@ -1905,7 +2246,13 @@ describe("session history hydrator", () => {
     } satisfies ResolvedTurnAttachment;
     const liveHistory = new MessageHistoryImpl();
     liveHistory.init("system prompt");
-    liveHistory.addEntries(buildRuntimeUserEntriesFromTurn("", [resolvedAttachment]));
+    // live 条目加入历史的时间与持久化行的时间相同。
+    liveHistory.addEntries(
+      buildRuntimeUserEntriesFromTurn("", [resolvedAttachment]).map((entry) => ({
+        ...entry,
+        time: 1,
+      })),
+    );
 
     const hydratedHistory = new MessageHistoryImpl();
     hydratedHistory.init("system prompt");
