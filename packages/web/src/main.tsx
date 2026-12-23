@@ -55,7 +55,26 @@ import {
   isConversationSharePath,
   resolveConversationShareCodeFromPath,
 } from "./share/conversationShareRoute.js";
-import type { IPlatformService, RemoteTarget, ServerRemoteInfo } from "@zcode/shared";
+import type {
+  IPlatformService,
+  RemoteTarget,
+  WebRemoteControlFailure,
+  WebRemoteControlFailureReason,
+  WebRemoteControlPlatformMethod,
+  WebRemoteControlPlatformMethodArgsMap,
+  WebRemoteControlPlatformMethodResultMap,
+  WebRemoteControlPlatformRequestPayload,
+  WebRemoteControlPlatformResponsePayload,
+  WebRemoteControlWindowBootstrapResult,
+  WebRemoteControlWorkspaceBridge,
+  WebRemoteControlWorkspaceListResult,
+  WebRemoteControlMobileNavigationIntent,
+  WebRemoteControlTaskTarget,
+  WebRemoteControlWorkspaceSwitchOptions,
+  WebRemoteControlAppPayload,
+  WebRemoteControlExternalWorkspaceBridge,
+  ServerRemoteInfo,
+} from "@zcode/shared";
 import { WEB_DEFAULT_THEME, resolveWebInitialTheme } from "./webThemeSeed.js";
 import {
   configureWebUpload,

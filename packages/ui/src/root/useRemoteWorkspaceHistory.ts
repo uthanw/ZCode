@@ -2526,6 +2526,7 @@ export function useRemoteWorkspaceHistory({
     reconnectingRemoteWorkspaceKeys,
     remoteWorkspaceRecoveryByWorkspaceKey,
     remoteWorkspaceErrorByWorkspaceKey,
+    reconnectingRemoteWorkspaceLogsByWorkspaceKey,
     buildPersistedTabPatch,
     restorePersistedSession,
     handleCancelRemoteProject,
