@@ -11,6 +11,7 @@ import { playTaskNotificationSound } from "@zcode/ui";
 import { resolveWebCommunityUrl, resolveWebHelpConfig } from "#src/communityUrl.js";
 import type { WebRemoteControlPlatformProxy } from "#src/platform/contract.js";
 import { saveBrowserFile } from "#src/platform/saveBrowserFile.js";
+import { getPathForFileOptimistic } from "#src/webUpload.js";
 export type { WebRemoteControlPlatformProxy } from "#src/platform/contract.js";
 
 async function resolveFeedbackUrl(): Promise<string | undefined> {
@@ -28,10 +29,18 @@ export function createWebPlatform(options?: {
     saveFile: saveBrowserFile,
     // Web 端无法打开系统目录选择框
     selectDirectory: () => Promise.resolve(null),
-    // Web 端无法打开系统文件选择框
+    // 文件选择一律走 UI 内置的 <input type=file>（useComposerAttachments 自带），
+    // 不走 webUpload 的原生选择器回传服务器路径。
     selectFile: () => Promise.resolve(null),
     selectFiles: () => Promise.resolve([]),
-    getPathForFile: () => null,
+    // Bug 原因：上传桥接（webUpload.ts 的乐观路径 + 服务端 .uploads 注册表）早已存在，
+    // 但 ed21ac2d 把 main.tsx 里内联的 createWebPlatform（曾挂 getPathForFileOptimistic）
+    // 清掉后，这个共享实现没有补回 getPathForFile，Web 端所有附件都没有 localPath：
+    // 普通二进制文件序列化成空内容（“无内容可读”），大图/大文件也只能走内联 base64 被上限拒绝。
+    // 修复：恢复乐观路径。服务端 .uploads 落盘根由服务端 ZCODE_SERVER_WORKSPACE 固定
+    // （workspaceRoot 取自 server-info，与落盘根同源），与当前打开哪个项目目录无关；附件按
+    // 绝对路径被 Agent 读取，因此这里无需按活动工作区门控，直接返回预测路径即可。
+    getPathForFile: (file) => getPathForFileOptimistic(file),
     createTempTextAttachment: (payload) =>
       platformProxy
         ? platformProxy.requestPlatformMethod("createTempTextAttachment", payload)

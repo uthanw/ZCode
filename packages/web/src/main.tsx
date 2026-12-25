@@ -56,8 +56,6 @@ import {
   resolveConversationShareCodeFromPath,
 } from "./share/conversationShareRoute.js";
 import type {
-  IPlatformService,
-  RemoteTarget,
   WebRemoteControlFailure,
   WebRemoteControlFailureReason,
   WebRemoteControlPlatformMethod,
@@ -75,13 +73,7 @@ import type {
   WebRemoteControlExternalWorkspaceBridge,
   ServerRemoteInfo,
 } from "@zcode/shared";
-import { WEB_DEFAULT_THEME, resolveWebInitialTheme } from "./webThemeSeed.js";
-import {
-  configureWebUpload,
-  getPathForFileOptimistic,
-  selectFileWeb,
-  selectFilesWeb,
-} from "./webUpload.js";
+import { configureWebUpload } from "./webUpload.js";
 
 import {
   WebRemoteControlEntry,
