@@ -3,7 +3,7 @@ import {
   createServer as createHttpsServer,
   type ServerOptions as HttpsServerOptions,
 } from "node:https";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { type ReadStream } from "node:fs";
@@ -14,6 +14,7 @@ import { resolveServerOsUser } from "@zcode/shared/node";
 import { fileURLToPath } from "node:url";
 import { Hono, type Context } from "hono";
 import { serve } from "@hono/node-server";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import { createNodeWebSocket } from "@hono/node-ws";
 import type { WebSocket } from "ws";
 import {
@@ -447,6 +448,83 @@ function createServerInfo(options: HttpServerOptions): ServerRemoteInfo {
 }
 
 const zcodeLiteTokenCookieName = "zcode_lite_token";
+// 登录 Cookie 有效期 30 天（POST /login 与 ?token= 兑换路径保持一致）。
+const zcodeLiteTokenMaxAgeSeconds = 2592000;
+
+// 令牌比较先做 SHA-256 再恒时比较，避免逐字节比较提前返回泄露前缀匹配信息。
+function tokensEqual(candidate: string, expected: string): boolean {
+  const left = createHash("sha256").update(candidate, "utf8").digest();
+  const right = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(left, right);
+}
+
+// 登录失败限流：同一来源 IP 10 分钟内最多 10 次失败，避免公网暴露的访问令牌被暴力枚举。
+const loginFailureWindowMs = 10 * 60 * 1000;
+const loginFailureLimit = 10;
+const loginFailures = new Map<string, { count: number; firstAt: number }>();
+
+function loginClientAddress(c: Context): string {
+  try {
+    return getConnInfo(c).remote.address ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function pruneLoginFailures(now: number): void {
+  if (loginFailures.size < 256) return;
+  for (const [key, entry] of loginFailures) {
+    if (now - entry.firstAt > loginFailureWindowMs) loginFailures.delete(key);
+  }
+}
+
+function loginRetryAfterMs(c: Context, now: number): number {
+  const key = loginClientAddress(c);
+  const entry = loginFailures.get(key);
+  if (!entry) return 0;
+  if (now - entry.firstAt > loginFailureWindowMs) {
+    loginFailures.delete(key);
+    return 0;
+  }
+  return entry.count >= loginFailureLimit
+    ? Math.max(0, entry.firstAt + loginFailureWindowMs - now)
+    : 0;
+}
+
+function recordLoginFailure(c: Context, now: number): void {
+  const key = loginClientAddress(c);
+  pruneLoginFailures(now);
+  const entry = loginFailures.get(key);
+  if (!entry || now - entry.firstAt > loginFailureWindowMs) {
+    loginFailures.set(key, { count: 1, firstAt: now });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearLoginFailures(c: Context): void {
+  loginFailures.delete(loginClientAddress(c));
+}
+
+// 登录门户的响应头：禁止被 iframe 嵌入、禁止 Referer 外泄（?token= 曾出现在 URL 中）。
+const loginPageHeaders = {
+  "cache-control": "no-store",
+  "content-security-policy":
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+} as const;
+
+// 只允许跳回本站路径，防止登录页被构造开放重定向。
+function safeNextPath(next: string | null | undefined): string {
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) {
+    return "/";
+  }
+  if (next === "/login" || next.startsWith("/login?") || next === "/logout") return "/";
+  if (/[\u0000-\u001f]/.test(next)) return "/";
+  return next;
+}
 
 // 登录门户页：与旧垫片（zcode-web-next）等价的入口，未认证浏览器请求 302 到此。
 // 页面零依赖，POST /login 校验 token 后种 HttpOnly cookie。
@@ -545,23 +623,25 @@ function hasValidLiteToken(c: Context, token: string, secure: boolean): boolean 
   const authorization = c.req.header("authorization");
   if (
     authorization?.startsWith("Bearer ") &&
-    authorization.slice("Bearer ".length).trim() === token
+    tokensEqual(authorization.slice("Bearer ".length).trim(), token)
   ) {
     return true;
   }
   const url = new URL(c.req.url);
   // 上传路由的 ?token= 是上传注册表的内容寻址 token，与鉴权 token 同名不同义：
   // 这些路径只认 cookie，避免把上传 token 误当作鉴权通过。
-  if (!isUploadPath(url.pathname) && url.searchParams.get("token") === token) {
+  const queryToken = url.searchParams.get("token");
+  if (!isUploadPath(url.pathname) && queryToken !== null && tokensEqual(queryToken, token)) {
     // TLS 监听时 cookie 必须带 Secure，避免令牌在非加密链路回传（见 spec/web-server-tls.md）。
     const secureAttribute = secure ? "; Secure" : "";
     c.header(
       "Set-Cookie",
-      `${zcodeLiteTokenCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secureAttribute}`,
+      `${zcodeLiteTokenCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secureAttribute}; Max-Age=${zcodeLiteTokenMaxAgeSeconds}`,
     );
     return true;
   }
-  return parseCookieHeader(c.req.header("cookie")).get(zcodeLiteTokenCookieName) === token;
+  const cookieToken = parseCookieHeader(c.req.header("cookie")).get(zcodeLiteTokenCookieName);
+  return cookieToken !== undefined && tokensEqual(cookieToken, token);
 }
 
 // /upload、/upload-register、/upload-dedupe、/upload-failed、/uploads/:token
@@ -686,22 +766,43 @@ export function createHttpServer(
     // 登录门户（/login GET 渲染页面、POST 提交 token 换 cookie）与登出本身必须免鉴权，
     // 否则未认证用户连门户页都看不到，形成死循环。
     app.get("/login", async (c) => {
-      if (hasValidLiteToken(c, authToken, tlsEnabled)) return c.redirect("/", 302);
-      return c.html(await renderLoginPage(), 200, { "cache-control": "no-store" });
+      const next = safeNextPath(new URL(c.req.url).searchParams.get("next"));
+      if (hasValidLiteToken(c, authToken, tlsEnabled)) return c.redirect(next, 302);
+      return c.html(await renderLoginPage(), 200, loginPageHeaders);
     });
     app.post("/login", async (c) => {
+      const now = Date.now();
+      const retryAfterMs = loginRetryAfterMs(c, now);
+      if (retryAfterMs > 0) {
+        const retryAfterSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
+        return c.json(
+          {
+            ok: false,
+            error: `尝试次数过多，请在 ${Math.ceil(retryAfterSeconds / 60)} 分钟后重试`,
+          },
+          429,
+          { "cache-control": "no-store", "retry-after": String(retryAfterSeconds) },
+        );
+      }
+      const contentLength = Number(c.req.header("content-length") ?? "0");
+      if (Number.isFinite(contentLength) && contentLength > 8192) {
+        recordLoginFailure(c, now);
+        return c.json({ ok: false, error: "请求内容过大" }, 413, { "cache-control": "no-store" });
+      }
       // Hono 的 parseBody 只吃 form-data / urlencoded，门户页前端发的是 JSON，
       // 这里统一从原始 body 里取 token 字段（两种格式都支持，无 JS 降级表单也能用）。
       const body = await readLoginBody(c);
       const token = String(body.token ?? "").trim();
-      if (token && token === authToken) {
+      if (token.length > 0 && token.length <= 4096 && tokensEqual(token, authToken)) {
+        clearLoginFailures(c);
         // TLS 监听时门户种 cookie 也要带 Secure，与 ?token= 兑换路径保持一致（spec/web-server-tls.md）。
         const secureAttribute = tlsEnabled ? "; Secure" : "";
         return c.json({ ok: true }, 200, {
-          "set-cookie": `${zcodeLiteTokenCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secureAttribute}; Max-Age=2592000`,
+          "set-cookie": `${zcodeLiteTokenCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secureAttribute}; Max-Age=${zcodeLiteTokenMaxAgeSeconds}`,
           "cache-control": "no-store",
         });
       }
+      recordLoginFailure(c, now);
       return c.json({ ok: false, error: "令牌无效，请检查后重试" }, 401, {
         "cache-control": "no-store",
       });
@@ -717,15 +818,32 @@ export function createHttpServer(
     });
 
     app.use("*", async (c, next) => {
-      const pathname = new URL(c.req.url).pathname;
+      const url = new URL(c.req.url);
+      const pathname = url.pathname;
       const validToken = hasValidLiteToken(c, authToken, tlsEnabled);
       if (!isTokenProtectedPath(pathname) || validToken) {
+        // 首次用 ?token= 兑换 Cookie 后重定向去掉地址栏中的令牌，避免留在历史记录/Referer 里。
+        if (
+          validToken &&
+          c.req.method === "GET" &&
+          !isUploadPath(pathname) &&
+          url.searchParams.has("token") &&
+          wantsLoginPage(c)
+        ) {
+          url.searchParams.delete("token");
+          return c.redirect(`${url.pathname}${url.search}`, 302);
+        }
         await next();
         return;
       }
       // 浏览器导航请求（Accept: text/html 或无扩展名的页面路径）跳门户页；
-      // fetch/XHR 与脚本保持 401 JSON 语义。
-      if (wantsLoginPage(c)) return c.redirect("/login", 302);
+      // fetch/XHR 与脚本保持 401 JSON 语义。保留原路径作为 next，登录后回到原页面。
+      if (wantsLoginPage(c)) {
+        url.searchParams.delete("token");
+        const next = `${url.pathname}${url.search}`;
+        const suffix = next && next !== "/" ? `?next=${encodeURIComponent(next)}` : "";
+        return c.redirect(`/login${suffix}`, 302);
+      }
       return c.json({ error: "Unauthorized" }, 401);
     });
   }

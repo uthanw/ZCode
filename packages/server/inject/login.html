@@ -8,9 +8,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#161616" />
     <title>ZCode · 登录</title>
     <style>
       :root {
+        color-scheme: dark;
         --color-background: #161616;
         --color-card: #2b2b2b;
         --color-card-foreground: #e5e5e5;      /* neutral-200 */
@@ -64,6 +66,7 @@
       }
       @media (prefers-reduced-motion: reduce) {
         .card { animation: none; }
+        .alert.show { animation: none; }
       }
 
       .card-header { display: flex; flex-direction: column; align-items: center; gap: 0.875rem; margin-bottom: 1.5rem; }
@@ -83,8 +86,9 @@
         display: block; font-size: 0.8125rem; font-weight: 500; margin-bottom: 0.4rem;
         color: var(--color-foreground);
       }
+      .input-wrap { position: relative; }
       .input {
-        width: 100%; height: 2.5rem; padding: 0 0.75rem;
+        width: 100%; height: 2.75rem; padding: 0 3.25rem 0 0.75rem;
         background: transparent; color: var(--color-foreground);
         border: 1px solid var(--color-input);
         border-radius: var(--radius-lg);
@@ -92,6 +96,16 @@
         transition: border-color 0.15s ease, box-shadow 0.15s ease;
         outline: none;
       }
+      .toggle {
+        position: absolute; top: 50%; right: 0.5rem; transform: translateY(-50%);
+        min-height: 2rem; padding: 0 0.5rem;
+        background: transparent; color: var(--color-muted-foreground);
+        border: none; border-radius: 6px;
+        font-size: 0.75rem; font-family: inherit; cursor: pointer;
+        transition: color 0.15s ease, background-color 0.15s ease;
+      }
+      .toggle:hover { color: var(--color-foreground); background: rgba(255, 255, 255, 0.08); }
+      .toggle:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.45); outline-offset: 1px; }
       .input::placeholder { color: var(--color-muted-foreground); opacity: 0.7; }
       .input:focus {
         border-color: rgba(255, 255, 255, 0.4);
@@ -100,7 +114,7 @@
       .input.invalid { border-color: var(--color-destructive); box-shadow: 0 0 0 2px rgba(255, 92, 92, 0.15); }
 
       .button {
-        width: 100%; height: 2.5rem; margin-top: 0.25rem;
+        width: 100%; height: 2.75rem; margin-top: 0.25rem;
         background: var(--color-primary); color: var(--color-primary-foreground);
         border: none; border-radius: var(--radius-lg);
         font-size: 0.875rem; font-weight: 600; font-family: inherit;
@@ -159,20 +173,34 @@
         <p class="card-desc">访问此工作区需要访问令牌</p>
       </div>
 
-      <div class="alert" id="alert" role="alert"></div>
+      <div class="alert" id="alert" role="alert" aria-live="assertive"></div>
 
       <form id="login-form" autocomplete="off">
         <div class="field">
           <label class="label" for="token">访问令牌</label>
-          <input
-            class="input"
-            id="token"
-            name="token"
-            type="password"
-            placeholder="粘贴你的访问令牌"
-            required
-            autofocus
-          />
+          <div class="input-wrap">
+            <input
+              class="input"
+              id="token"
+              name="token"
+              type="password"
+              placeholder="粘贴你的访问令牌"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="go"
+              required
+              autofocus
+            />
+            <button
+              class="toggle"
+              id="toggle-token"
+              type="button"
+              aria-label="显示令牌"
+              aria-pressed="false"
+            >显示</button>
+          </div>
         </div>
         <button class="button" id="submit" type="submit">进入工作台</button>
       </form>
@@ -190,6 +218,7 @@
         'use strict';
         var form = document.getElementById('login-form');
         var input = document.getElementById('token');
+        var toggle = document.getElementById('toggle-token');
         var alert = document.getElementById('alert');
         var btn = document.getElementById('submit');
 
@@ -197,32 +226,63 @@
           alert.textContent = msg;
           alert.classList.add('show');
           input.classList.add('invalid');
+          input.focus();
           input.select();
         }
 
+        function resolveNext() {
+          try {
+            var next = new URLSearchParams(window.location.search).get('next');
+            if (!next) return '/';
+            var target = new URL(next, window.location.origin);
+            if (target.origin !== window.location.origin) return '/';
+            if (target.pathname === '/login' || target.pathname === '/logout') return '/';
+            return target.pathname + target.search + target.hash;
+          } catch (e) {
+            return '/';
+          }
+        }
+
+        toggle.addEventListener('click', function () {
+          var show = input.type === 'password';
+          input.type = show ? 'text' : 'password';
+          toggle.textContent = show ? '隐藏' : '显示';
+          toggle.setAttribute('aria-label', show ? '隐藏令牌' : '显示令牌');
+          toggle.setAttribute('aria-pressed', show ? 'true' : 'false');
+          input.focus();
+        });
+
         form.addEventListener('submit', function (e) {
           e.preventDefault();
+          if (btn.disabled) return;
           alert.classList.remove('show');
           input.classList.remove('invalid');
           btn.disabled = true;
           btn.textContent = '验证中…';
+          var succeeded = false;
           fetch('/login', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ token: input.value }),
           })
             .then(function (r) {
-              if (r.ok) { window.location.replace('/'); return; }
+              if (r.ok) {
+                succeeded = true;
+                window.location.replace(resolveNext());
+                return;
+              }
               input.classList.add('invalid');
               return r.json().then(
                 function (j) { fail((j && j.error) || '令牌无效，请检查后重试'); },
-                function () { fail('令牌无效，请检查后重试'); }
+                function () { fail('登录失败（HTTP ' + r.status + '），请稍后重试'); }
               );
             })
             .catch(function () { fail('网络错误，请重试'); })
             .finally(function () {
-              btn.disabled = false;
-              btn.textContent = '进入工作台';
+              if (!succeeded) {
+                btn.disabled = false;
+                btn.textContent = '进入工作台';
+              }
             });
         });
         input.addEventListener('input', function () {
