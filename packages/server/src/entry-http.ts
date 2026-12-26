@@ -13,7 +13,15 @@ import {
 } from "./http.js";
 import { resolveWebServerTlsMaterial } from "./tls.js";
 
+/** 默认是浏览器工作台；取值写错时拒绝启动，不能静默切换持库身份。 */
+function resolveServerRole(): "workbench" | "source-server" {
+  const role = process.env["ZCODE_SERVER_ROLE"]?.trim() || "workbench";
+  if (role === "workbench" || role === "source-server") return role;
+  throw new Error(`ZCODE_SERVER_ROLE 只支持 workbench 或 source-server，当前为 ${role}`);
+}
+
 async function main(): Promise<void> {
+  const role = resolveServerRole();
   const zcodeBuiltinProviderConfigFilePath = await materializeBundledZCodeBuiltinProviderConfig({
     environmentConfigRoot: getAppConfigDir(),
     content: readBundledZCodeBuiltinProviderConfig(),
@@ -34,6 +42,9 @@ async function main(): Promise<void> {
     await createServerHostServices({
       topicResourceRelayChannel: (request) => topicResourcePeers.getChannel(request),
       sourceServerId: serverId,
+      // Bug 原因：Web 入口一直以远端宿主持库，浏览器因此受远程规则限制，不选项目新建会话会报
+      // project.remote-project-required。工作台就是本机，与 Electron 一样使用 local。
+      projectOwner: role === "workbench" ? "local" : "source-server",
       zcodeBuiltinProviderConfigFilePath,
       providerProvisioningTargetEnabled: Boolean(authToken),
     });
@@ -42,7 +53,7 @@ async function main(): Promise<void> {
     serverId,
     workspaceIdentityMapper,
     migrationFailedPathCount,
-    virtualProjects: true,
+    virtualProjects: role === "source-server",
     topicResourcePeers,
     ...(host ? { host } : {}),
     ...(staticRoot ? { staticRoot, spaFallback: true } : {}),

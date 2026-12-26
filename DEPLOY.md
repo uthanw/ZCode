@@ -106,6 +106,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
 | `ZCODE_SERVER_TLS_CERT` + `ZCODE_SERVER_TLS_KEY` | 二选一方案 A | 自备 PEM 证书（**必须成对**，只配其一启动即失败、绝不静默回退 HTTP） |
 | `ZCODE_SERVER_TLS_SELF_SIGNED=1` | 二选一方案 B | 自动生成自签证书（详见 §5） |
 | `ZCODE_SERVER_WORKSPACE` | 后端默认工作区 | 缺省 `process.cwd()`；影响「不在工作区」的会话落点 |
+| `ZCODE_SERVER_ROLE` | 可选 | 默认 `workbench`（与桌面版本机行为一致）；`source-server` 供桌面版按 URL 远程连接。见 `packages/server/spec/web-server-local-owner.md` |
 | `ZCODE_DATA_BASE_DIR` | 建议 | 数据根隔离（见 4.2） |
 | `ZCODE_DESKTOP_HOME_DIR` | 建议 | setting.json 的 home（与数据根配对设置，见 4.2） |
 | `ZCODE_LOG_DIR` | 可选 | agent 侧 jsonl 日志目录（默认 `~/.zcode/cli/log/`）；server 与 agent 子进程共用此变量 |

@@ -53,3 +53,5 @@ App 控制创建与普通创建共用 `reserveCreatedTask` 的创建回执：会
 `0010_remote_task_ownership` 与 `0010_task_worktree_root` 是两个独立迁移 ID，合并后按现有顺序保留两者及各自 SQL/checksum；前者修复历史归属，后者增加 worktree 列和索引，不改名或重复执行已有账本记录。
 
 组织库 migration runner（`session/tasksDatabase`）也归本模块，统一维护 tasks-index 迁移账本。归档永久删除增加最小 `task_purge` 准入/完成身份屏障；不保存标题或正文。Host 在事务内复检归档后准入，CLI 确认删除成功后物理清除索引及分组引用，迟到 upsert 被拒绝。
+
+`adoptHostOwnership` 仅供 Web 工作台启动时把旧 `remote:server:<id>` 持库身份的数据交给 `local`；单写事务、幂等，不接管以远程 identity 为键的行。规则见 `packages/server/spec/web-server-local-owner.md`。

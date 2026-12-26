@@ -32,6 +32,7 @@ export type {
   ProjectMigrationContext,
   ProjectStorageContract,
 } from "#src/project-storage/contract.js";
+export { adoptHostOwnership } from "#src/project-storage/adopt-host.js";
 export type { ProjectDataRepositoryContract } from "#src/project-storage/purge/contract.js";
 
 /** 彻底删除项目数据的行操作；与 repository() 同一 Host 范围（规格见 purge/contract.ts）。 */

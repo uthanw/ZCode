@@ -148,6 +148,7 @@ node apps/zcode-cli/packages/cli/dist/zcode.cjs --help
 | ------------------------------------ | ------------------------------------------------ |
 | `ZCODE_DATA_BASE_DIR`                | 应用数据基目录，数据写入其下的 `.zcode/`         |
 | `ZCODE_SERVER_WORKSPACE`             | Web 后端的工作区路径                             |
+| `ZCODE_SERVER_ROLE`                  | 默认 `workbench`，项目与会话行为和桌面版本机一致；设为 `source-server` 时供桌面版按 URL 远程连接 |
 | `ZCODE_SERVER_TLS_CERT`              | Web 后端 HTTPS 的 PEM 证书路径，须与 KEY 同时设置 |
 | `ZCODE_SERVER_TLS_KEY`               | Web 后端 HTTPS 的 PEM 私钥路径，须与 CERT 同时设置 |
 | `ZCODE_SERVER_TLS_SELF_SIGNED`       | 设为 `1` 时自动生成并缓存自签 HTTPS 证书          |

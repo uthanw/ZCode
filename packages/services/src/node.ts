@@ -504,6 +504,7 @@ import { createZCodeTaskServiceAdapter } from "./zcode-agent/zcodeTaskServiceAda
 import { createZCodeSessionService } from "./zcode-session/zcodeSessionService.js";
 import { createZCodeTaskIndexSyncer } from "./zcode-agent/zcodeTaskIndexSyncer.js";
 import { TaskIndexRepo } from "./session/taskIndexRepo.js";
+import { adoptHostOwnership } from "#src/project-storage/index.js";
 import { AutomationRepo } from "#src/session/automationRepo.js";
 import type { AppSettings } from "@zcode/shared";
 import { createBotsService } from "./bots/botsService.js";
@@ -3623,6 +3624,7 @@ export async function disposeServiceResourcesAndWait(services: ServiceCollection
 export async function migrateApplicationStorage(
   settings?: Pick<AppSettings, "lastWorkspaceSession" | "recentProjects">,
   hostId?: string,
+  adoptFromHostId?: string,
 ): Promise<{ backupSkipped: boolean }> {
   const automations = new AutomationRepo();
   const offPeak = new OffPeakTaskRepo();
@@ -3631,6 +3633,13 @@ export async function migrateApplicationStorage(
     await automations.ensureReady();
     await offPeak.ensureReady();
     await tasks.ensureReady();
+    if (adoptFromHostId) {
+      const adopted = adoptHostOwnership(await tasks.getOrganizationDatabase(), adoptFromHostId);
+      if (adopted > 0)
+        createServiceLogger("project-storage").info(undefined, "已接管旧 Web 身份的组织数据", {
+          rows: adopted,
+        });
+    }
     return {
       backupSkipped:
         tasks.migrationBackupSkipped ||
@@ -3651,12 +3660,16 @@ export {
 
 export { startupStorage } from "#src/startup-storage/index.js";
 
-/** 独立 Server 共用迁移屏障与身份装配；入口不得以 local owner 开放远端项目 RPC。 */
+/**
+ * 独立 Server 共用迁移屏障与身份装配。默认是远端持库宿主，不得以 local owner 开放远端项目 RPC；
+ * 只有浏览器直接使用本机的 Web 工作台传 projectOwner: "local"（packages/server/spec/web-server-local-owner.md）。
+ */
 export async function createServerHostServices(options: {
   topicResourceRelayChannel?: NonNullable<
     Parameters<typeof createLocalServices>[0]
   >["topicResourceRelayChannel"];
   sourceServerId: string;
+  projectOwner?: "local" | "source-server";
   zcodeBuiltinProviderConfigFilePath: string;
   providerProvisioningTargetEnabled?: boolean;
   credentialCipherProvider?: CredentialCipher;
@@ -3669,10 +3682,12 @@ export async function createServerHostServices(options: {
   const credentialCipherProvider =
     options.credentialCipherProvider ??
     (await createServerCredentialCipher({ filePath: getCredentialsFilePath() }));
-  const projectStorageHostId = remoteHostIdFromWorkspaceIdentity(
+  const sourceHostId = remoteHostIdFromWorkspaceIdentity(
     buildServerRemoteWorkspaceIdentity({ serverId: options.sourceServerId, workspacePath: "/" }),
   );
-  if (!projectStorageHostId) throw new Error("Invalid Source Server storage identity");
+  if (!sourceHostId) throw new Error("Invalid Source Server storage identity");
+  const ownsLocalProjects = options.projectOwner === "local";
+  const projectStorageHostId = ownsLocalProjects ? "local" : sourceHostId;
   // Bug 原因：billing/balance 把 X-Device-Mid 当必填，而独立 Server 主机没有 Desktop main 写设备身份，
   // buildZCodeSourceHeaders() 又只读不生成。原修复只放在旧 stdio entry，SSH/WSL/Docker 的 Core 与
   // Lite HTTP 入口共用本装配却没有确保，首次 Start Plan 权益查询返回 400，Start 模型被判为不可用。
@@ -3684,7 +3699,11 @@ export async function createServerHostServices(options: {
       error instanceof Error ? error.message : String(error),
     );
   });
-  await migrateApplicationStorage(await createSettingService().get(), projectStorageHostId);
+  await migrateApplicationStorage(
+    await createSettingService().get(),
+    projectStorageHostId,
+    ownsLocalProjects ? sourceHostId : undefined,
+  );
   const workspaceAliasRepo = new SourceServerWorkspaceAliasRepo();
   const workspaceIdentityMapper = new SourceServerWorkspaceIdentityMapper();
   const sourceServerWorkspaceService = createSourceServerWorkspaceService(workspaceAliasRepo, {
