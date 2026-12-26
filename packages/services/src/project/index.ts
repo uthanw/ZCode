@@ -216,8 +216,12 @@ export function createProjectService(options: {
           if (!(await stat(path)).isDirectory()) throw new Error("project.directory-required");
         }),
       );
+      // standalone server 的 ownerHostId 是 remote:server:*，但 UI 对「此电脑」传 hostId: "local"。
+      // route() 已把这类请求归到本机仓库，仓库内部会按 ownerHostId 落库，这里不能再把
+      // "local" 透传下去，否则触发 project.host-immutable。
+      const { hostId: _requestedHostId, ...localInput } = input;
       const result = (await options.repository()).saveProject({
-        ...input,
+        ...localInput,
         roots,
         ...(input.primaryRoot ? { primaryRoot: normalize(input.primaryRoot) } : {}),
       });
