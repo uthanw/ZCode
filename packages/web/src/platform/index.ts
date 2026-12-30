@@ -11,7 +11,11 @@ import { playTaskNotificationSound } from "@zcode/ui";
 import { resolveWebCommunityUrl, resolveWebHelpConfig } from "#src/communityUrl.js";
 import type { WebRemoteControlPlatformProxy } from "#src/platform/contract.js";
 import { saveBrowserFile } from "#src/platform/saveBrowserFile.js";
-import { getPathForFileOptimistic } from "#src/webUpload.js";
+import {
+  createTempTextAttachmentWeb,
+  getPathForFileOptimistic,
+  isWebUploadConfigured,
+} from "#src/webUpload.js";
 export type { WebRemoteControlPlatformProxy } from "#src/platform/contract.js";
 
 async function resolveFeedbackUrl(): Promise<string | undefined> {
@@ -41,10 +45,14 @@ export function createWebPlatform(options?: {
     // （workspaceRoot 取自 server-info，与落盘根同源），与当前打开哪个项目目录无关；附件按
     // 绝对路径被 Agent 读取，因此这里无需按活动工作区门控，直接返回预测路径即可。
     getPathForFile: (file) => getPathForFileOptimistic(file),
-    createTempTextAttachment: (payload) =>
-      platformProxy
-        ? platformProxy.requestPlatformMethod("createTempTextAttachment", payload)
-        : Promise.reject(new Error("Temporary text attachments require a desktop host")),
+    // Bug 原因：普通 Web 没有桌面宿主，这里曾固定 reject，粘贴长文本被输入框拦截后必然报
+    // “读取附件失败”，文本也进不了正文。服务端已有上传桥，改为落盘后返回服务端路径；
+    // 未配置上传根时不提供该方法，由输入框展示本地化的“不支持”说明。
+    createTempTextAttachment: platformProxy
+      ? (payload) => platformProxy.requestPlatformMethod("createTempTextAttachment", payload)
+      : isWebUploadConfigured()
+        ? createTempTextAttachmentWeb
+        : undefined,
     onRemoteConnectionLog: () => () => {},
     onRemoteSessionClosed: () => () => {},
     // Web 端无多窗口管理

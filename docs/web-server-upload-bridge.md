@@ -23,6 +23,16 @@ Web 自托管（`entry-http` + `web`）下浏览器没有文件系统路径，�
   附件按绝对路径被 Agent 读取，因此不按活动工作区门控：即使当前任务挂在 `/root/studynote` 之类的
   其他本地项目下，`/root/ws/.uploads/...` 仍然可被读取，且与 `configureWebUpload` 注入的落盘根一致。
   `workspaceRoot` 未配置时（如未拿到 server-info）`getPathForFileOptimistic` 内部返回 `null`。
+- `createTempTextAttachment(payload)`（长文本粘贴，规则见 `docs/ui/chat-long-paste-text-attachment.md`）：
+  - 手机远控（有 platformProxy）：仍转发给桌面宿主，不走上传桥。
+  - 普通 Web：调用方本来就 await，因此不用乐观路径；文本包成 `text/plain` File 后走 `uploadFileSmart`，
+    **落盘成功后**返回服务端给出的路径，失败则 reject，由输入框展示错误，不生成附件。
+  - 未配置 `workspaceRoot`：不提供该方法，输入框展示“当前平台不支持”。
+
+```text
+粘贴 → UI await createTempTextAttachment → /upload-register → /upload → 落盘 → 返回 path → 生成附件
+```
+
 - `selectFile` / `selectFiles` 保持 Web 空实现：附件选择一律走 UI 内置 `<input type=file>`，
   不把服务器路径回灌输入框。
 
@@ -46,3 +56,5 @@ Web 自托管（`entry-http` + `web`）下浏览器没有文件系统路径，�
 - 超大图片/video/pdf：走路径引用，不再受内联 Base64 上限拒绝。
 - 侧栏打开 `/root/ws` 之外的本地项目（如 `/root/studynote`）：同样走乐观路径上传，字节落到
   服务端 `.uploads` 根，Agent 按绝对路径读取。
+- 粘贴达到阈值的长文本：出现“粘贴文本”附件，服务端文件与原文逐字节一致，发送后 Agent 能读到该路径。
+- 上传接口失败时粘贴长文本：展示错误，不生成附件，也不写入正文。

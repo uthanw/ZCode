@@ -29,7 +29,7 @@
 
 Agent 接收该标记后必须把它当作用户上传的临时本地文件附件处理：模型请求里只出现文件路径附件引用，不自动读取文件正文，也不生成 `prompt_attachment` system reminder。只有模型后续显式调用文件读取工具时，临时文件内容才进入上下文。普通用户上传的小型文本文件保持既有行为，可以继续被投影为 Read-like 附件上下文。
 
-普通 Web 没有宿主文件系统时不支持该能力；手机 Web 远控必须通过 shared-host/platform proxy 写到已连接的桌面宿主临时目录，不在手机浏览器本地伪造路径。
+普通 Web（浏览器直连 `entry-http`）没有桌面宿主，长文本经上传桥写入服务端 `<serverWorkspace>/.uploads/`，字节落盘成功后才以服务端真实路径生成附件，见 [上传桥接](../web-server-upload-bridge.md)。未拿到服务端工作区根时视为平台不支持，展示本地化说明。手机 Web 远控必须通过 shared-host/platform proxy 写到已连接的桌面宿主临时目录，不在手机浏览器本地伪造路径。
 
 ## UI 展示
 

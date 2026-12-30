@@ -19,6 +19,10 @@
  *   - 8s 宽限内完成 → 闸门等到落地再放行（小文件无感）；
  *   - 大文件未完 → 闸门放行占位路径，模型读占位里的阻塞等待命令自己等。
  */
+import type {
+  CreateTempTextAttachmentRequest,
+  CreateTempTextAttachmentResult,
+} from "@zcode/shared";
 import { hashBlob } from "./sha256Core.js";
 
 const REGISTRY_PREFIX = "/upload-registry/";
@@ -545,6 +549,39 @@ export function getPathForFileOptimistic(file: unknown): string | null {
   } catch (error) {
     console.error("[web-upload] getPathForFile 失败:", errorMessage(error));
     return null;
+  }
+}
+
+/** 是否已拿到服务端工作区根；未拿到时（如 ?remote= 页面）上传位置与 Agent 所在机器不保证一致。 */
+export function isWebUploadConfigured(): boolean {
+  return workspaceRoot !== "";
+}
+
+/**
+ * 长文本粘贴入口：调用方会 await，因此不用乐观路径，字节落盘后才返回服务端真实路径。
+ * 失败直接抛出，由输入框展示错误。
+ */
+export async function createTempTextAttachmentWeb(
+  payload: CreateTempTextAttachmentRequest,
+): Promise<CreateTempTextAttachmentResult> {
+  const mimeType = "text/plain" as const;
+  const file = new File([payload.text], payload.filename?.trim() || "pasted-text.txt", {
+    type: mimeType,
+  });
+  const uiToken = `paste-${makeToken()}`;
+  UploadUI.begin(uiToken, file.name, file.size);
+  try {
+    const result = await uploadFileSmart(file, {
+      onProgress: (phase, loaded, total) => {
+        if (phase === "hash") UploadUI.hashProgress(uiToken, loaded, total);
+        else if (phase === "upload") UploadUI.progress(uiToken, loaded, total);
+      },
+    });
+    UploadUI.done(uiToken);
+    return { filename: file.name, localPath: result.path, mimeType, sizeBytes: file.size };
+  } catch (error) {
+    UploadUI.error(uiToken, errorMessage(error));
+    throw error;
   }
 }
 
